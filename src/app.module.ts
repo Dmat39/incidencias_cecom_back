@@ -15,6 +15,7 @@ import { AuditoriaInterceptor } from './auditoria/auditoria.interceptor';
 import { GestionateModule } from './gestionate/gestionate.module';
 import { PanicoAppModule } from './panico-app/panico-app.module';
 import { RolesModule } from './roles/roles.module';
+import { SviModule } from './svi/svi.module';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { RolesModule } from './roles/roles.module';
     GestionateModule,
     PanicoAppModule,
     RolesModule,
+    SviModule,
   ],
   providers: [
     {
