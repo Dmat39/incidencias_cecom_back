@@ -102,6 +102,7 @@ export class PanicoAppService implements OnModuleInit {
     tipoCasoId: number,
     subTipoCasoId?: number,
     operadorId?: number,
+    usuarioId?: number,
   ) {
     // Verificar que no exista ya una incidencia para esta alerta
     const yaExiste = await this.prisma.incidencia.findFirst({
@@ -149,6 +150,8 @@ export class PanicoAppService implements OnModuleInit {
         jurisdiccionId,
         medioId:           this.MEDIO_ID,
         operadorId:        operadorId ?? this.OPERADOR_ID,
+        // Operador de CECOM que la registró desde la alerta
+        usuarioId,
         registradoEn:      new Date(alerta.createdAt),
         ocurridoEn:        new Date(alerta.createdAt),
       },

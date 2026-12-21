@@ -74,8 +74,9 @@ export class PanicoAppController {
   async crearIncidencia(
     @Param('id') id: string,
     @Body() dto: CrearIncidenciaDto,
+    @CurrentUser() user: { id: number },
   ) {
-    return this.service.crearIncidenciaManual(+id, dto.tipoCasoId, dto.subTipoCasoId, dto.operadorId);
+    return this.service.crearIncidenciaManual(+id, dto.tipoCasoId, dto.subTipoCasoId, dto.operadorId, user.id);
   }
 
   /** Estadísticas para el dashboard */
@@ -106,9 +107,11 @@ export class PanicoAppController {
   @RequierePermiso('alertas')
   @ApiBearerAuth()
   async bloquearUsuario(
-    @Body() body: { dni: string; motivo: string; operadorRef: string; tipo?: string },
+    @Body() body: { dni: string; motivo: string; operadorRef?: string; tipo?: string },
+    @CurrentUser() user: { username: string },
   ) {
-    return this.service.bloquearUsuarioPorDni(body.dni, body.motivo, body.operadorRef, body.tipo);
+    // Quién bloquea sale de la sesión, no de lo que mande el navegador
+    return this.service.bloquearUsuarioPorDni(body.dni, body.motivo, user.username, body.tipo);
   }
 
   /** Desbloquea un usuario por ID (proxy a panico-backend) */
@@ -118,9 +121,9 @@ export class PanicoAppController {
   @ApiBearerAuth()
   async desbloquearUsuario(
     @Param('id') id: string,
-    @Body() body: { operadorRef?: string },
+    @CurrentUser() user: { username: string },
   ) {
-    return this.service.desbloquearUsuario(+id, body.operadorRef ?? 'cecom-operador');
+    return this.service.desbloquearUsuario(+id, user.username);
   }
 
   /** Lista todos los vecinos registrados en la app (proxy a panico-backend) */
