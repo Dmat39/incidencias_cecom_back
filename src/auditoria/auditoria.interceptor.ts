@@ -4,8 +4,10 @@ import {
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
-import { Observable, tap } from 'rxjs';
+import { from, Observable, switchMap, tap } from 'rxjs';
+import { PrismaService } from '../prisma/prisma.service';
 import { AuditoriaService, AccionAuditoria } from './auditoria.service';
+import { REGLAS, Regla } from './auditoria.reglas';
 
 const METHOD_ACTION: Record<string, AccionAuditoria> = {
   POST:   'CREAR',
@@ -14,97 +16,129 @@ const METHOD_ACTION: Record<string, AccionAuditoria> = {
   DELETE: 'ELIMINAR',
 };
 
-// Mapa de segmento de URL → nombre legible del módulo
-const ROUTE_MODULO: Record<string, string> = {
-  incidencias:       'Incidencias',
-  serenos:           'Serenos',
-  usuarios:          'Usuarios',
-  catalogos:         'Catálogos',
-  rutas:             'Rutas',
-  evidencias:        'Evidencias',
-  reportes:          'Reportes',
-};
-
-function detectarModulo(url: string): string {
-  // url: /api/v1/catalogos/unidades  →  segmentos: ['api','v1','catalogos','unidades']
-  const segmentos = url.split('?')[0].split('/').filter(Boolean);
-  // Buscar el primer segmento que coincida con un módulo conocido
-  for (const seg of segmentos) {
-    if (ROUTE_MODULO[seg]) {
-      const subseg = segmentos[segmentos.indexOf(seg) + 1];
-      // Si hay subruta (ej. unidades, tipo-casos) incluirla
-      if (subseg && !/^\d+$/.test(subseg)) {
-        return `${ROUTE_MODULO[seg]} - ${subseg}`;
-      }
-      return ROUTE_MODULO[seg];
-    }
-  }
-  return 'Sistema';
+/** /api/v1/incidencias/5?x=1 → incidencias/5 */
+function rutaRelativa(url: string) {
+  return url.split('?')[0].replace(/^\/?api\/v\d+\//, '').replace(/\/+$/, '');
 }
 
+/** Primer número de la ruta: el id del recurso (incidencias/5/estado → 5). */
+function idDeRuta(ruta: string) {
+  const m = /\/(\d+)(\/|$)/.exec(ruta);
+  return m ? Number(m[1]) : undefined;
+}
+
+/**
+ * Registra toda mutación hecha por un usuario autenticado: quién, cuándo,
+ * desde qué IP y qué cambió (antes → después) cuando se puede leer el
+ * registro. Las reglas por ruta están en auditoria.reglas.ts.
+ */
 @Injectable()
 export class AuditoriaInterceptor implements NestInterceptor {
-  constructor(private readonly auditoriaService: AuditoriaService) {}
+  constructor(
+    private readonly auditoriaService: AuditoriaService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
     const request = context.switchToHttp().getRequest();
     const method: string = request.method?.toUpperCase();
-    const accion = METHOD_ACTION[method];
+    const accionMetodo = METHOD_ACTION[method];
 
     // Solo auditar mutaciones
-    if (!accion) return next.handle();
+    if (!accionMetodo) return next.handle();
+
+    const ruta = rutaRelativa(request.url ?? '');
+    const regla: Regla = REGLAS.find((r) => r.patron.test(ruta)) ?? { patron: /./, modulo: 'Sistema' };
+    if (regla.omitir) return next.handle();
 
     const user = request.user;
     // Si no hay usuario autenticado (ruta pública), no auditar
     if (!user) return next.handle();
 
-    const modulo = detectarModulo(request.url ?? '');
-    const realizadoPor = user.username ?? String(user.id);
-    const realizadoPorId = user.id ? Number(user.id) : undefined;
+    const accion = regla.accion ?? accionMetodo;
+    const id = idDeRuta(ruta);
+    const leerAntes = !!regla.modelo && !!id && method !== 'POST';
 
-    // Capturar el body para detalles
-    const detalles: Record<string, any> = {};
-    if (request.body && typeof request.body === 'object') {
-      // No guardar contraseñas
-      const { password, passwordHash, ...rest } = request.body;
-      Object.assign(detalles, rest);
-    }
-    // Capturar ID del recurso si está en params
-    if (request.params?.id) {
-      detalles.id = request.params.id;
-    }
+    const antes = Promise.all([
+      leerAntes ? this.auditoriaService.leer(regla.modelo!, id!) : null,
+      regla.relacion && id ? regla.relacion.cargar(this.prisma, id) : null,
+    ]);
 
-    return next.handle().pipe(
-      tap({
-        next: (responseData) => {
-          // Intentar extraer nombre del recurso afectado de la respuesta
-          let usuarioAfectado = '-';
-          const data = responseData?.data ?? responseData;
-          if (data) {
-            usuarioAfectado =
-              data.codigoIncidencia ??
-              data.username ??
-              data.nombre ??
-              data.name ??
-              data.descripcion ??
-              data.placa ??
-              (data.id ? `ID ${data.id}` : '-');
-          }
-          // Registrar de forma asíncrona (no bloquear la respuesta)
-          this.auditoriaService
-            .registrar({
-              modulo,
-              accion,
-              usuarioAfectado: String(usuarioAfectado),
-              realizadoPor,
-              realizadoPorId,
-              detalles,
-            })
-            .catch(() => {
-              // Silenciar errores de auditoría para no romper la respuesta
-            });
-        },
-      }),
+    return from(antes).pipe(
+      switchMap(([registroAntes, relacionAntes]) =>
+        next.handle().pipe(
+          tap({
+            next: (responseData) =>
+              // Asíncrono: no retrasa la respuesta
+              this.registrar({
+                request, regla, accion, id, responseData, registroAntes, relacionAntes,
+              }).catch(() => {
+                // Silenciar errores de auditoría para no romper la respuesta
+              }),
+          }),
+        ),
+      ),
     );
+  }
+
+  private async registrar(ctx: {
+    request: any;
+    regla: Regla;
+    accion: AccionAuditoria;
+    id?: number;
+    responseData: any;
+    registroAntes: Record<string, any> | null;
+    relacionAntes: string[] | null;
+  }) {
+    const { request, regla, accion, id, responseData, registroAntes, relacionAntes } = ctx;
+    const user = request.user;
+    const svc = this.auditoriaService;
+    const data = responseData?.data ?? responseData;
+
+    const detalles: Record<string, any> = {
+      ruta: `${request.method} ${rutaRelativa(request.url ?? '')}`,
+      ip: request.ip,
+    };
+    if (id) detalles.id = id;
+
+    if (regla.relacion && id) {
+      // Ej. roles de un usuario: lista completa antes y después
+      const despues = await regla.relacion.cargar(this.prisma, id);
+      detalles.cambios = { [regla.relacion.campo]: { antes: relacionAntes ?? [], despues } };
+    } else if (registroAntes && accion === 'ELIMINAR') {
+      detalles.eliminado = await svc.resumen(registroAntes);
+    } else if (registroAntes) {
+      const registroDespues = await svc.leer(regla.modelo!, id!);
+      // Si no se puede releer (borrado lógico raro), se compara contra lo enviado
+      detalles.cambios = await svc.diferencias(
+        registroAntes,
+        registroDespues ?? { ...registroAntes, ...svc.sinSensibles(request.body ?? {}) },
+      );
+    } else if (request.body && typeof request.body === 'object') {
+      // Creaciones y acciones sin registro previo: lo enviado, con FKs legibles
+      const enviado = svc.sinSensibles(request.body);
+      if (Object.keys(enviado).length) detalles.datos = await svc.resumen(enviado);
+    }
+
+    // Una edición que no cambió nada no se registra
+    if (detalles.cambios && Object.keys(detalles.cambios).length === 0) return;
+
+    const afectado =
+      (regla.modelo && registroAntes && svc.etiqueta(regla.modelo, registroAntes)) ||
+      data?.codigoIncidencia ||
+      data?.username ||
+      data?.nombre ||
+      data?.descripcion ||
+      request.body?.dni ||
+      (data?.id ? `ID ${data.id}` : id ? `ID ${id}` : '-');
+
+    await svc.registrar({
+      modulo: regla.modulo,
+      accion,
+      usuarioAfectado: String(afectado),
+      realizadoPor: user.username ?? String(user.id),
+      realizadoPorId: user.id ? Number(user.id) : undefined,
+      detalles,
+    });
   }
 }
