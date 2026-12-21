@@ -10,6 +10,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
 import { getModulosForRoles } from './constants/role-permissions';
+import { AuditoriaService } from '../auditoria/auditoria.service';
 
 @Injectable()
 export class AuthService {
@@ -17,23 +18,49 @@ export class AuthService {
     private prisma: PrismaService,
     private jwtService: JwtService,
     private config: ConfigService,
+    private auditoria: AuditoriaService,
   ) {}
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, ip?: string) {
+    // Sin filtrar por habilitado: así la auditoría distingue "usuario
+    // deshabilitado" de "no existe". Al usuario se le responde lo mismo.
     const usuario = await this.prisma.usuario.findFirst({
       where: {
         OR: [{ username: dto.username }, { email: dto.username }],
-        habilitado: true,
       },
       include: { roles: { include: { rol: true } } },
     });
 
-    if (!usuario || !(await bcrypt.compare(dto.password, usuario.password))) {
+    const motivo = !usuario
+      ? 'Usuario no existe'
+      : !usuario.habilitado
+        ? 'Usuario deshabilitado'
+        : !(await bcrypt.compare(dto.password, usuario.password))
+          ? 'Contraseña incorrecta'
+          : null;
+    if (!usuario || motivo) {
+      this.auditoria.registrarSinFallar({
+        modulo: 'Sesión',
+        accion: 'LOGIN_FALLIDO',
+        usuarioAfectado: String(dto.username).slice(0, 100),
+        usuarioAfectadoId: usuario?.id,
+        realizadoPor: String(dto.username).slice(0, 100),
+        detalles: { motivo, ip },
+      });
       throw new UnauthorizedException('Credenciales incorrectas');
     }
 
     const roles = usuario.roles.map((ur) => ur.rol.nombre);
     const tokens = await this.generateTokens(usuario.id, usuario.username!, roles);
+    this.auditoria.registrarSinFallar({
+      modulo: 'Sesión',
+      accion: 'LOGIN',
+      usuarioAfectado: usuario.username ?? usuario.email,
+      usuarioAfectadoId: usuario.id,
+      realizadoPor: usuario.username ?? usuario.email,
+      realizadoPorId: usuario.id,
+      detalles: { roles, ip },
+    });
 
     return {
       usuario: {
