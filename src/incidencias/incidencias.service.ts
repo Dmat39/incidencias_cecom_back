@@ -193,11 +193,11 @@ export class IncidenciasService {
 
     const byTipoCaso = groupedTipo
       .filter((g) => g.tipoCasoId)
-      .map((g) => ({ name: tipoMap[g.tipoCasoId!] || 'Sin tipo', value: g._count.id }));
+      .map((g) => ({ id: g.tipoCasoId!, name: tipoMap[g.tipoCasoId!] || 'Sin tipo', value: g._count.id }));
 
     const bySubTipoCaso = groupedSubtipo
       .filter((g) => g.subTipoCasoId)
-      .map((g) => ({ name: subtipoMap[g.subTipoCasoId!] || 'Sin subtipo', value: g._count.id }));
+      .map((g) => ({ id: g.subTipoCasoId!, name: subtipoMap[g.subTipoCasoId!] || 'Sin subtipo', value: g._count.id }));
 
     // Por turno (hora Lima)
     let mañana = 0, tarde = 0, noche = 0;
