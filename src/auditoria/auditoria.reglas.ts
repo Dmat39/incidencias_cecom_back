@@ -69,6 +69,8 @@ export const REGLAS: Regla[] = [
   { patron: /^panico-app\/webhook\//, modulo: 'Botón de pánico', omitir: true },
   { patron: /^panico-app\/alertas\/\d+\/incidencia$/, modulo: 'Botón de pánico', accion: 'CREAR' },
   { patron: /^panico-app\/alertas\/\d+\/estado$/, modulo: 'Botón de pánico', accion: 'CAMBIAR_ESTADO' },
+  { patron: /^panico-app\/reportes\/\d+\/incidencia$/, modulo: 'Reportes de la app', accion: 'CREAR' },
+  { patron: /^panico-app\/reportes\/\d+\/estado$/, modulo: 'Reportes de la app', accion: 'CAMBIAR_ESTADO' },
   { patron: /^panico-app\/usuarios\/bloquear$/, modulo: 'Botón de pánico', accion: 'BLOQUEAR' },
   { patron: /^panico-app\/usuarios\/\d+\/desbloquear$/, modulo: 'Botón de pánico', accion: 'DESBLOQUEAR' },
 

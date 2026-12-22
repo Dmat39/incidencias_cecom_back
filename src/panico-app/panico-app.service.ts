@@ -52,7 +52,7 @@ export class PanicoAppService implements OnModuleInit {
   }
 
   /** Detecta qué jurisdiccion contiene el punto (lat, lng) usando el GeoJSON. */
-  private detectarJurisdiccionId(lat: number, lng: number): number {
+  detectarJurisdiccionId(lat: number, lng: number): number {
     if (!this.geojsonFeatures.length || !this.jurisdiccionesDb.length) {
       return this.JURISDICCION_DEFAULT;
     }
@@ -145,7 +145,7 @@ export class PanicoAppService implements OnModuleInit {
         direccion:         alerta.direccionAprox ?? `GPS: ${alerta.lat}, ${alerta.lng}`,
         latitud:           alerta.lat,
         longitud:          alerta.lng,
-        descripcion:       `🚨 BOTÓN DE PÁNICO — App Vecino Seguro SJL\nVecino: ${alerta.user.nombres} ${alerta.user.apellidos}\nDNI: ${alerta.user.dni}\nTeléfono: ${alerta.user.telefono}\nID Alerta App: #${panicAlertId}\nEstado App: ${alerta.estado}`,
+        descripcion:       `🚨 BOTÓN DE PÁNICO — App Alerta SJL\nVecino: ${alerta.user.nombres} ${alerta.user.apellidos}\nDNI: ${alerta.user.dni}\nTeléfono: ${alerta.user.telefono}\nID Alerta App: #${panicAlertId}\nEstado App: ${alerta.estado}`,
         severidadId:       this.SEVERIDAD_ID,
         jurisdiccionId,
         medioId:           this.MEDIO_ID,
@@ -171,46 +171,30 @@ export class PanicoAppService implements OnModuleInit {
     return { incidenciaId: incidencia.id, codigoIncidencia: incidencia.codigoIncidencia };
   }
 
+  /** Jurisdicciones propias del usuario ∪ las de sus roles; undefined = sin restricción */
+  async jurisdiccionesEfectivas(usuarioId: number): Promise<number[] | undefined> {
+    const [directas, usuarioConRoles] = await Promise.all([
+      this.prisma.usuarioJurisdiccionAsignada.findMany({
+        where: { usuarioId },
+        select: { jurisdiccionId: true },
+      }),
+      this.prisma.usuario.findUnique({
+        where: { id: usuarioId },
+        select: {
+          roles: { select: { rol: { select: { jurisdicciones: { select: { jurisdiccionId: true } } } } } },
+        },
+      }),
+    ]);
+    const deRoles = (usuarioConRoles?.roles ?? []).flatMap((ur) => ur.rol.jurisdicciones.map((rj) => rj.jurisdiccionId));
+    const efectivas = [...new Set([...directas.map((a) => a.jurisdiccionId), ...deRoles])];
+    return efectivas.length ? efectivas : undefined;
+  }
+
   /** Lista alertas del botón de pánico, directamente desde panico-backend */
   async listarAlertas(page = 1, limit = 20, fecha?: string, estado?: string, usuarioId?: number) {
     const { url, headers } = this.getPanicoBackendConfig();
 
-    // Jurisdicciones efectivas = propias del usuario ∪ jurisdicciones de sus roles
-    let jurisdiccionIdsFilter: number[] | undefined;
-    if (usuarioId) {
-      const [directas, usuarioConRoles] = await Promise.all([
-        this.prisma.usuarioJurisdiccionAsignada.findMany({
-          where: { usuarioId },
-          select: { jurisdiccionId: true },
-        }),
-        this.prisma.usuario.findUnique({
-          where: { id: usuarioId },
-          select: {
-            roles: {
-              select: {
-                rol: {
-                  select: {
-                    jurisdicciones: { select: { jurisdiccionId: true } },
-                  },
-                },
-              },
-            },
-          },
-        }),
-      ]);
-
-      const deRoles = (usuarioConRoles?.roles ?? []).flatMap((ur) =>
-        ur.rol.jurisdicciones.map((rj) => rj.jurisdiccionId),
-      );
-
-      const efectivas = [
-        ...new Set([...directas.map((a) => a.jurisdiccionId), ...deRoles]),
-      ];
-
-      if (efectivas.length > 0) {
-        jurisdiccionIdsFilter = efectivas;
-      }
-    }
+    const jurisdiccionIdsFilter = usuarioId ? await this.jurisdiccionesEfectivas(usuarioId) : undefined;
 
     // Si hay filtro de jurisdicción, traer más registros y re-paginar aquí
     const fetchLimit = jurisdiccionIdsFilter ? 1000 : limit;
@@ -295,7 +279,7 @@ export class PanicoAppService implements OnModuleInit {
   }
 
   /** Devuelve nombre de jurisdicción a partir de coordenadas (sin lanzar error) */
-  private jurisdiccionNombre(lat: number, lng: number): { id: number; nombre: string } | null {
+  jurisdiccionNombre(lat: number, lng: number): { id: number; nombre: string } | null {
     if (!lat || !lng) return null;
     try {
       const id = this.detectarJurisdiccionId(lat, lng);
@@ -306,7 +290,7 @@ export class PanicoAppService implements OnModuleInit {
     }
   }
 
-  private getPanicoBackendConfig() {
+  getPanicoBackendConfig() {
     const url = process.env.PANICO_BACKEND_URL;
     const key = process.env.PANICO_SERENAZGO_API_KEY;
     if (!url || !key) {
@@ -315,7 +299,7 @@ export class PanicoAppService implements OnModuleInit {
     return { url, headers: { 'x-api-key': key } };
   }
 
-  private rethrowAxiosError(err: any): never {
+  rethrowAxiosError(err: any): never {
     if (err?.response) {
       const body = err.response.data;
       // panico-backend usa 'mensaje' (español); APIs estándar usan 'message'

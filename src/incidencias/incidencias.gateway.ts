@@ -79,6 +79,16 @@ export class IncidenciasGateway implements OnGatewayConnection, OnGatewayDisconn
     this.server.emit('alerta-panico-nueva', { alertaId });
   }
 
+  /** Notifica a todos los clientes que un vecino envió un reporte desde la app */
+  emitNuevoReporteApp(payload: { reporteId: number; categoria: string }) {
+    this.server.emit('reporte-app-nuevo', payload);
+  }
+
+  /** Notifica a todos los clientes que un reporte de la app cambió */
+  emitReporteAppActualizado(payload: { reporteId: number; estado: string }) {
+    this.server.emit('reporte-app-actualizado', payload);
+  }
+
   /** Notifica a todos los clientes que una alerta del botón de pánico cambió de estado */
   emitAlertaPanicoActualizada(payload: {
     panicAlertId: number;
