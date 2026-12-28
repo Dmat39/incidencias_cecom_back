@@ -1,8 +1,14 @@
 import { HttpService } from '@nestjs/axios';
-import { BadRequestException, Injectable, InternalServerErrorException } from '@nestjs/common';
+import {
+  BadGatewayException, BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
 import { firstValueFrom } from 'rxjs';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  areaDeSubgerencia, EmpleadoGestionate, ESTADO_ACTIVO, ESTADO_RETIRADO, unicosPorDni,
+} from './personal';
 
 export interface PersonalGestionate {
   id: number;
@@ -11,99 +17,149 @@ export interface PersonalGestionate {
   apellidos: string;
   cargo: string;
   subgerencia: string;
+  areaId: number | null;
 }
 
+const SELECT_PERSONAL = {
+  id: true, dni: true, nombres: true, apellidos: true, cargo: true, subgerencia: true, areaId: true,
+} as const;
+
+/** Mínimo entre consultas a Gestionate por un DNI que no está en la copia. */
+const ESPERA_CONSULTA_MS = 10_000;
+
+/**
+ * El personal sale solo de Gestionate. Se trabaja con una copia (tabla `personal`)
+ * que se actualiza cada GESTIONATE_SYNC_MIN minutos: si Gestionate se cae, CECOM
+ * sigue funcionando con los últimos datos.
+ */
 @Injectable()
-export class GestionateService {
+export class GestionateService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(GestionateService.name);
+  private reloj?: NodeJS.Timeout;
+  private ultimaConsulta = 0;
+  private enCurso?: Promise<{ total: number; activos: number }>;
+
   constructor(
     private readonly http: HttpService,
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
   ) {}
 
-  async buscarPorDni(dni: string): Promise<PersonalGestionate> {
-    const apiKey = this.config.get<string>('GESTIONATE_API_KEY');
-    const route  = this.config.get<string>('GESTIONATE_ROUTE');
+  onModuleInit() {
+    const actualizar = () =>
+      this.sincronizar().catch((e) => this.logger.warn(`Se sigue con la copia anterior del personal: ${e.message}`));
+    void actualizar();
+    const minutos = Number(this.config.get('GESTIONATE_SYNC_MIN')) || 5;
+    this.reloj = setInterval(actualizar, minutos * 60_000);
+  }
 
-    if (!apiKey || !route) {
-      throw new InternalServerErrorException('Variables de Gestionate no configuradas');
-    }
+  onModuleDestroy() {
+    clearInterval(this.reloj);
+  }
 
-    let personal: any;
+  /** Si ya hay una actualización en marcha, espera a esa. */
+  sincronizar() {
+    this.enCurso ??= this.actualizarCopia().finally(() => (this.enCurso = undefined));
+    return this.enCurso;
+  }
+
+  private async actualizarCopia() {
+    this.ultimaConsulta = Date.now();
+    let recibidos: EmpleadoGestionate[];
     try {
       const { data } = await firstValueFrom(
-        this.http.get(`${route}/${dni}`, {
-          headers: { 'x-api-key': apiKey },
+        this.http.get<{ data: EmpleadoGestionate[] }>('empleado/cecom', {
+          headers: { 'x-api-key': this.config.get<string>('GESTIONATE_API_KEY') ?? '' },
+          timeout: 30_000,
         }),
       );
-      personal = data?.data;
-    } catch {
-      throw new BadRequestException('No encontrado en Gestionate');
+      recibidos = data.data;
+    } catch (e: any) {
+      throw new BadGatewayException(`Gestionate no respondió (${e.response?.status ?? e.code ?? e.message})`);
     }
 
-    if (!personal) {
-      throw new BadRequestException('No encontrado en Gestionate');
+    const filas = unicosPorDni(Array.isArray(recibidos) ? recibidos : []).map((e) => ({
+      ...e, areaId: areaDeSubgerencia(e.subgerencia),
+    }));
+    const activos = filas.filter((f) => f.estado === ESTADO_ACTIVO).length;
+
+    // Una respuesta incompleta daría de baja a todos: se descarta
+    const antes = await this.prisma.personal.count({ where: { estado: ESTADO_ACTIVO } });
+    if (!activos || activos < antes / 2) {
+      throw new BadGatewayException(`Gestionate devolvió ${activos} activos y había ${antes}: no se aplica`);
     }
 
-    return {
-      id:          personal.id,
-      dni,
-      nombres:     personal.nombres,
-      apellidos:   personal.apellidos,
-      cargo:       personal.cargo?.nombre ?? '',
-      subgerencia: personal.subgerencia?.nombre ?? '',
-    };
+    const json = JSON.stringify(filas);
+    const origen = Prisma.sql`jsonb_to_recordset(${json}::jsonb) AS n(
+      "id" text, "dni" text, "nombres" text, "apellidos" text, "celular" text, "correo" text, "cargo" text,
+      "subgerencia" text, "jurisdiccion" text, "turno" text, "estado" text, "areaId" int)`;
+    await this.prisma.$transaction([
+      // DNI corregido en Gestionate: se conserva la fila, y con ella la cuenta vinculada
+      this.prisma.$executeRaw`
+        UPDATE "personal" p SET "dni" = n."dni" FROM ${origen}
+        WHERE p."gestionateId" = n."id" AND p."dni" <> n."dni"
+          AND NOT EXISTS (SELECT 1 FROM "personal" x WHERE x."dni" = n."dni")
+          AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(${json}::jsonb) AS o("dni" text) WHERE o."dni" = p."dni")`,
+      this.prisma.$executeRaw`
+        INSERT INTO "personal" ("gestionateId", "dni", "nombres", "apellidos", "celular", "correo", "cargo",
+                                "subgerencia", "jurisdiccion", "turno", "estado", "areaId", "sincronizadoEn")
+        SELECT n."id", n."dni", trim(n."nombres"), trim(n."apellidos"), n."celular", n."correo", n."cargo",
+               n."subgerencia", n."jurisdiccion", n."turno", n."estado", n."areaId", now()
+        FROM ${origen}
+        ON CONFLICT ("dni") DO UPDATE SET
+          "gestionateId" = excluded."gestionateId", "nombres" = excluded."nombres",
+          "apellidos" = excluded."apellidos", "celular" = excluded."celular", "correo" = excluded."correo", "cargo" = excluded."cargo",
+          "subgerencia" = excluded."subgerencia", "jurisdiccion" = excluded."jurisdiccion",
+          "turno" = excluded."turno", "estado" = excluded."estado", "areaId" = excluded."areaId",
+          "sincronizadoEn" = excluded."sincronizadoEn"`,
+      // now() es la hora de la transacción: lo que quedó atrás no vino en esta respuesta
+      this.prisma.$executeRaw`
+        UPDATE "personal" SET "estado" = ${ESTADO_RETIRADO} WHERE "sincronizadoEn" < now()`,
+    ]);
+    this.logger.log(`Personal actualizado desde Gestionate: ${filas.length} registros, ${activos} activos`);
+    return { total: filas.length, activos };
   }
 
-  // Busca en la tabla local de serenos por DNI exacto
-  async buscarLocal(dni: string): Promise<PersonalGestionate | null> {
-    const sereno = await this.prisma.sereno.findUnique({
-      where: { dni },
-      include: { cargoSereno: true },
-    });
-    if (!sereno) return null;
-    return {
-      id:          sereno.id,
-      dni:         sereno.dni ?? dni,
-      nombres:     sereno.nombres ?? '',
-      apellidos:   sereno.apellidoPaterno ?? '',
-      cargo:       sereno.cargoSereno?.descripcion ?? '',
-      subgerencia: '',
-    };
+  /** Solo personal activo; si no lo está, el mensaje dice por qué. */
+  async buscarPorDni(dni: string): Promise<PersonalGestionate> {
+    const enCopia = () =>
+      this.prisma.personal.findUnique({ where: { dni }, select: { ...SELECT_PERSONAL, estado: true } });
+    let p = await enCopia();
+    // Recién contratado o reactivado: puede que la copia aún no lo sepa
+    if (p?.estado !== ESTADO_ACTIVO && Date.now() - this.ultimaConsulta > ESPERA_CONSULTA_MS) {
+      try {
+        await this.sincronizar();
+        p = await enCopia();
+      } catch (e) {
+        if (!p) throw e;
+      }
+    }
+    if (!p) throw new BadRequestException('Ese DNI no está registrado en Gestionate');
+    const { estado, ...personal } = p;
+    if (estado !== ESTADO_ACTIVO) throw new BadRequestException('Esa persona no figura como activa en Gestionate');
+    return personal;
   }
 
-  // Busca serenos en tabla local por nombre/apellido (búsqueda parcial)
-  async buscarPorNombre(query: string): Promise<PersonalGestionate[]> {
-    const serenos = await this.prisma.sereno.findMany({
-      where: {
-        habilitado: true,
-        OR: [
-          { nombres: { contains: query, mode: 'insensitive' } },
-          { apellidoPaterno: { contains: query, mode: 'insensitive' } },
-          { apellidoMaterno: { contains: query, mode: 'insensitive' } },
-        ],
-      },
-      include: { cargoSereno: true },
-      orderBy: { apellidoPaterno: 'asc' },
+  buscarPorNombre(texto: string): Promise<PersonalGestionate[]> {
+    return this.prisma.personal.findMany({
+      where: { estado: ESTADO_ACTIVO, ...this.porTexto(texto) },
+      select: SELECT_PERSONAL,
+      orderBy: [{ apellidos: 'asc' }, { nombres: 'asc' }],
       take: 10,
     });
-
-    return serenos.map(s => ({
-      id:          s.id,
-      dni:         s.dni ?? '',
-      nombres:     s.nombres ?? '',
-      apellidos:   `${s.apellidoPaterno ?? ''} ${s.apellidoMaterno ?? ''}`.trim(),
-      cargo:       s.cargoSereno?.descripcion ?? '',
-      subgerencia: '',
-    }));
   }
 
-  // Guarda un sereno en la tabla local (upsert por DNI)
-  async guardarLocal(dni: string, nombreCompleto: string): Promise<void> {
-    await this.prisma.sereno.upsert({
-      where:  { dni },
-      update: { nombres: nombreCompleto, habilitado: true },
-      create: { dni, nombres: nombreCompleto, habilitado: true },
-    });
+  /** Cada palabra debe estar en el nombre, los apellidos o el DNI: "juan perez" encuentra a PEREZ, JUAN. */
+  private porTexto(texto?: string): Prisma.PersonalWhereInput {
+    const palabras = texto?.trim().split(/\s+/).filter(Boolean).slice(0, 6) ?? [];
+    return {
+      AND: palabras.map((p) => ({
+        OR: [
+          { nombres: { contains: p, mode: 'insensitive' as const } },
+          { apellidos: { contains: p, mode: 'insensitive' as const } },
+          { dni: { startsWith: p } },
+        ],
+      })),
+    };
   }
 }

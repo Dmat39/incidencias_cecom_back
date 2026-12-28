@@ -20,7 +20,7 @@ export class BuscarSerenoController {
     }
     const sereno = await this.serenosService.findByDni(dni);
     if (!sereno) {
-      return res.status(404).json({ success: false, message: 'DNI no registrado en serenos', data: null });
+      return res.status(404).json({ success: false, message: 'No figura como personal activo en Gestionate', data: null });
     }
     return res.json({ success: true, message: 'Sereno encontrado', data: sereno });
   }

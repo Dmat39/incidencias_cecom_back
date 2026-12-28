@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { ESTADO_ACTIVO } from '../gestionate/personal';
 import { CreateSerenoDto } from './dto/create-sereno.dto';
 
 @Injectable()
@@ -53,18 +54,15 @@ export class SerenosService {
     });
   }
 
+  /** Lo consulta Cazadores: mismo formato de siempre, pero solo personal activo en Gestionate. */
   async findByDni(dni: string) {
-    return this.prisma.sereno.findUnique({
-      where: { dni },
-      select: {
-        id: true,
-        dni: true,
-        nombres: true,
-        apellidoPaterno: true,
-        apellidoMaterno: true,
-        habilitado: true,
-      },
+    const p = await this.prisma.personal.findFirst({
+      where: { dni, estado: ESTADO_ACTIVO },
+      select: { id: true, dni: true, nombres: true, apellidos: true },
     });
+    if (!p) return null;
+    const [apellidoPaterno, ...resto] = p.apellidos.split(/\s+/);
+    return { id: p.id, dni: p.dni, nombres: p.nombres, apellidoPaterno, apellidoMaterno: resto.join(' '), habilitado: true };
   }
 
   create(dto: CreateSerenoDto) {

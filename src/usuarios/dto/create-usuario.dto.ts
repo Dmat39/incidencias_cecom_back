@@ -11,15 +11,11 @@ import {
 } from 'class-validator';
 
 export class CreateUsuarioDto {
+  // Identifica a la persona en Gestionate: de ahí salen los nombres y el área
   @ApiProperty()
   @IsNotEmpty()
   @IsString()
-  nombres: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  apellidos?: string;
+  dni: string;
 
   @ApiProperty()
   @IsEmail()
@@ -45,6 +41,12 @@ export class CreateUsuarioDto {
   @IsOptional()
   @IsInt()
   medioId?: number;
+
+  // Define qué incidencias ve. Sin valor: la de su subgerencia, o la de quien lo crea
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  areaId?: number;
 
   // Acepta nombres de roles (ej: ['admin', 'operador'])
   @ApiPropertyOptional({ type: [String] })
