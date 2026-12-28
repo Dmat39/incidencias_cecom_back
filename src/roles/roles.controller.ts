@@ -7,7 +7,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RequierePermiso } from '../auth/decorators/permisos.decorator';
-import { RolesService } from './roles.service';
+import { type AlcanceRol, RolesService } from './roles.service';
 
 @ApiTags('Roles')
 @ApiBearerAuth()
@@ -40,15 +40,15 @@ export class RolesController {
 
   @Post()
   @ApiOperation({ summary: 'Crear nuevo rol' })
-  create(@Body() body: { nombre: string; descripcion?: string; permisoIds?: number[] }) {
+  create(@Body() body: { nombre: string; descripcion?: string; permisoIds?: number[]; jurisdiccionIds?: number[] } & AlcanceRol) {
     return this.rolesService.create(body);
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Actualizar nombre/descripción del rol' })
+  @ApiOperation({ summary: 'Actualizar nombre, descripción, qué recibe y qué puede hacer' })
   update(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: { nombre?: string; descripcion?: string },
+    @Body() body: { nombre?: string; descripcion?: string } & AlcanceRol,
   ) {
     return this.rolesService.update(id, body);
   }
@@ -69,7 +69,7 @@ export class RolesController {
   }
 
   @Patch(':id/jurisdicciones')
-  @ApiOperation({ summary: 'Asignar jurisdicciones de alertas SJL al rol (vacío = ve todas)' })
+  @ApiOperation({ summary: 'Asignar las jurisdicciones que valida el rol (vacío = todas)' })
   asignarJurisdicciones(
     @Param('id', ParseIntPipe) id: number,
     @Body('jurisdiccionIds') jurisdiccionIds: number[],
