@@ -192,6 +192,87 @@ model TipoDelito {
   @@map("tipo_delitos")
 }
 
+// ─── ÁREAS ────────────────────────────────────────────────────────────────────
+
+/// Subgerencia responsable. Cada usuario ve solo las incidencias de su área.
+/// No es lo mismo que Unidad, que indica quién atendió (Policía, Bomberos, etc.).
+/// El id 1 es SERENAZGO: es el valor por defecto en usuarios e incidencias.
+model Area {
+  id          Int          @id @default(autoincrement())
+  codigo      String       @unique
+  nombre      String
+  habilitado  Boolean      @default(true)
+  usaTipos    Boolean      @default(false) // solo Serenazgo clasifica con tipo y subtipo
+  usuarios    Usuario[]
+  incidencias Incidencia[]
+  personal    Personal[]
+  derivaciones Derivacion[]
+  createdAt   DateTime     @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime     @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@map("areas")
+}
+
+// Copia del personal de Gestionate, que es la única fuente. No se edita desde CECOM.
+model Personal {
+  id             Int      @id @default(autoincrement())
+  gestionateId   String
+  dni            String   @unique
+  nombres        String
+  apellidos      String
+  celular        String?
+  correo         String?
+  correoActualizado String? // lo pidió desde la app y se aprobó; manda sobre el de Gestionate
+  cargo          String
+  subgerencia    String
+  jurisdiccion   String?
+  turno          String?
+  estado         String // ACTIVO | CESADO | BLACKLIST | RETIRADO (ya no viene en Gestionate)
+  areaId         Int?
+  area           Area?    @relation(fields: [areaId], references: [id])
+  usuario        Usuario?
+  sincronizadoEn DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([gestionateId])
+  @@index([estado, areaId])
+  @@map("personal")
+}
+
+// Un trabajador pide desde la app que su código le llegue a otro correo
+model CambioCorreo {
+  id             Int       @id @default(autoincrement())
+  dni            String
+  correoAnterior String?
+  correoNuevo    String
+  estado         String    @default("PENDIENTE") // PENDIENTE (uno por DNI) | APROBADO | RECHAZADO | REEMPLAZADO
+  resueltoPor    String?
+  resueltoEn     DateTime? @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([dni, createdAt])
+  @@map("cambios_correo")
+}
+
+// Un aviso de la app que se pasó a otra área o se envió por correo o WhatsApp
+model Derivacion {
+  id          Int      @id @default(autoincrement())
+  clase       String   // sos | reporte
+  avisoId     Int      // id en la app
+  medio       String   // AREA | CORREO | WHATSAPP
+  areaId      Int?     // solo AREA: la última es la responsable
+  area        Area?    @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  /// Solo AREA: el rol que lo recibe
+  rolId       Int?
+  rol         Rol?     @relation(fields: [rolId], references: [id], onDelete: SetNull)
+  destino     String
+  motivo      String
+  derivadoPor String
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([clase, avisoId])
+  @@map("derivaciones")
+}
+
 // ─── USUARIOS & AUTH ──────────────────────────────────────────────────────────
 
 model Usuario {
@@ -202,6 +283,10 @@ model Usuario {
   username                String?                       @unique
   password                String
   habilitado              Boolean                       @default(true)
+  dni                     String?                       @unique // sin DNI: cuenta anterior a Gestionate
+  personal                Personal?                     @relation(fields: [dni], references: [dni])
+  areaId                  Int                           @default(1)
+  area                    Area                          @relation(fields: [areaId], references: [id])
   medioId                 Int?
   medio                   MedioReporte?                 @relation(fields: [medioId], references: [id])
   roles                   UsuarioRol[]
@@ -222,6 +307,11 @@ model Rol {
   usuarios       UsuarioRol[]
   permisos       RolPermiso[]
   jurisdicciones RolJurisdiccion[]
+  derivaciones   Derivacion[]
+  // Qué recibe en Validación general (vacío = todo) y qué puede hacer; valores en src/auth/ambito.ts
+  categorias     String[]          @default([])
+  origenes       String[]          @default([])
+  acciones       String[]          @default([])
   createdAt      DateTime          @default(now()) @db.Timestamptz(6)
   updatedAt      DateTime          @updatedAt @db.Timestamptz(6)
 
@@ -340,6 +430,14 @@ model Incidencia {
   id               Int     @id @default(autoincrement())
   codigoIncidencia String? @unique
 
+  // De qué aviso de la app nació. Únicos: un aviso no puede tener dos incidencias
+  alertaAppId  Int? @unique
+  reporteAppId Int? @unique
+
+  // Área responsable: define qué usuarios la ven
+  areaId Int  @default(1)
+  area   Area @relation(fields: [areaId], references: [id])
+
   // Clasificación
   unidadId      Int?
   unidad        Unidad?      @relation(fields: [unidadId], references: [id])
@@ -414,6 +512,7 @@ model Incidencia {
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 
+  @@index([areaId, registradoEn])
   @@map("incidencias")
 }
 
