@@ -1,67 +1,113 @@
 import {
-  Body, Controller, Get, Headers, HttpCode, Param, ParseIntPipe, Patch, Post,
-  Query, Res, UnauthorizedException, UseGuards,
+  Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post,
+  Query, Res, UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { RequierePermiso } from '../auth/decorators/permisos.decorator';
+import { RequiereAccion } from '../auth/decorators/accion.decorator';
+import type { UsuarioSesion } from '../auth/alcance';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { LlaveAppGuard } from './llave-app.guard';
 import { ReportesAppService } from './reportes-app.service';
+import { HistorialAppService } from './historial-app.service';
+import { TurnosService } from './turnos.service';
 
 export const ESTADOS_REPORTE = ['RECIBIDO', 'EN_ATENCION', 'ATENDIDO', 'CERRADO'] as const;
 export type EstadoReporte = (typeof ESTADOS_REPORTE)[number];
 
-export class ListarReportesAppDto {
+/** Qué pasó con lo que llegó: sigue abierto, está en Registro general, se atendió sin código o se descartó. */
+export const REGISTROS = ['por_validar', 'con_codigo', 'sin_codigo', 'descartado'] as const;
+export type Registro = (typeof REGISTROS)[number];
+
+export class HistorialAppDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1)
   page: number = 1;
 
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100)
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(500)
   limit: number = 20;
 
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/)
   fecha?: string;
-
-  @IsOptional() @IsIn(ESTADOS_REPORTE)
-  estado?: EstadoReporte;
 
   @IsOptional() @IsIn(['emergencia', 'incidente', 'otros'])
   categoria?: string;
 
   @IsOptional() @IsString()
   subtipo?: string;
+
+  @IsOptional() @IsIn(REGISTROS)
+  registro?: Registro;
+
+  /** Vecinos, un área municipal u Otras áreas */
+  @IsOptional() @IsString()
+  origen?: string;
 }
 
 export class CambiarEstadoReporteDto {
   @IsIn(ESTADOS_REPORTE)
   estado: EstadoReporte;
+
+  /** Obligatorio al cerrarlo sin incidencia */
+  @IsOptional() @IsString() @MaxLength(300)
+  motivo?: string;
 }
 
-/** Reportes que los vecinos envían desde la app (Emergencias, Urgencias y Otros reportes). */
+/** Lo que decide el validador; lo que eligió el vecino queda en la descripción. */
+export class ValidarReporteDto {
+  /** Tipo y subtipo: obligatorios solo si el área de destino los usa (Serenazgo) */
+  @IsOptional() @IsInt()
+  tipoCasoId?: number;
+
+  @IsOptional() @IsInt()
+  subTipoCasoId?: number;
+
+  @IsInt() severidadId: number;
+
+  /** Sin valor: el área a la que se derivó, la del trabajador que reporta o, si es vecino, la del validador */
+  @IsOptional() @IsInt()
+  areaId?: number;
+}
+
+/** Reportes que llegan de la app de vecinos y de la app del trabajador municipal. */
 @ApiTags('Reportes de la app')
 @Controller('panico-app')
 export class ReportesAppController {
-  constructor(private readonly service: ReportesAppService) {}
+  constructor(
+    private readonly service: ReportesAppService,
+    private readonly historial: HistorialAppService,
+    private readonly turnos: TurnosService,
+  ) {}
 
   /** Aviso de panico-backend al llegar un reporte. Se autentica con x-api-key, no con JWT. */
   @Post('webhook/nuevo-reporte')
   @HttpCode(200)
-  webhook(@Headers('x-api-key') apiKey: string, @Body() body: { reporteId: number; categoria: string }) {
-    const expected = process.env.PANICO_API_KEY;
-    if (!expected || apiKey !== expected) throw new UnauthorizedException('API key inválida');
-    this.service.avisarNuevo(Number(body.reporteId), String(body.categoria));
+  @UseGuards(LlaveAppGuard)
+  webhook(@Body() body: { reporteId: number; categoria: string; area?: string; lat?: number; lng?: number }) {
+    void this.service.avisarNuevo(Number(body.reporteId), String(body.categoria), body.area ? String(body.area).slice(0, 80) : undefined, body);
     return { ok: true };
   }
 
-  @Get('reportes')
+  /** SOS y reportes en una sola lista, con el código de Registro general si lo tienen */
+  @Get('historial')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  listar(@CurrentUser('id') usuarioId: number, @Query() query: ListarReportesAppDto) {
-    return this.service.listar(query, usuarioId);
+  listarHistorial(@CurrentUser() user: UsuarioSesion, @Query() query: HistorialAppDto) {
+    return this.historial.listar(query, user);
+  }
+
+  /** Quién tiene abierto cada caso ahora mismo */
+  @Get('turnos')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('alertas')
+  @ApiBearerAuth()
+  listarTurnos(@CurrentUser() user: UsuarioSesion) {
+    return this.turnos.listar(user);
   }
 
   @Get('reportes/:id/archivos/:archivoId')
@@ -71,8 +117,10 @@ export class ReportesAppController {
   async archivo(
     @Param('id', ParseIntPipe) id: number,
     @Param('archivoId', ParseIntPipe) archivoId: number,
+    @CurrentUser() user: UsuarioSesion,
     @Res() res: Response,
   ) {
+    await this.historial.exigirVisible('reporte', id, user);
     const { stream, mime, tamano } = await this.service.abrirArchivo(id, archivoId);
     res.set({ 'Content-Type': mime, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' });
     if (tamano) res.set('Content-Length', tamano);
@@ -84,20 +132,28 @@ export class ReportesAppController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  cambiarEstado(
+  async cambiarEstado(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CambiarEstadoReporteDto,
-    @CurrentUser('username') username: string,
+    @CurrentUser() user: UsuarioSesion,
   ) {
-    return this.service.cambiarEstado(id, dto.estado, username);
+    return this.turnos.enTurno('reporte', id, user, async () => {
+      const motivo = await this.historial.exigirCambio('reporte', id, dto.estado, dto.motivo, user);
+      return this.service.cambiarEstado(id, dto.estado, user.username, undefined, motivo);
+    });
   }
 
-  /** Registra la incidencia con el tipo y subtipo que eligió el vecino, y copia sus evidencias. */
+  /** Valida el reporte: genera el código, lo pasa a Registro general y copia sus evidencias. */
   @Post('reportes/:id/incidencia')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
+  @RequiereAccion('validar')
   @ApiBearerAuth()
-  crearIncidencia(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { id: number; username: string }) {
-    return this.service.crearIncidencia(id, user);
+  async crearIncidencia(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ValidarReporteDto,
+    @CurrentUser() user: UsuarioSesion,
+  ) {
+    return this.turnos.enTurno('reporte', id, user, () => this.service.crearIncidencia(id, dto, user));
   }
 }

@@ -3,6 +3,7 @@ import { APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
+import { AreasModule } from './areas/areas.module';
 import { UsuariosModule } from './usuarios/usuarios.module';
 import { IncidenciasModule } from './incidencias/incidencias.module';
 import { SerenosModule } from './serenos/serenos.module';
@@ -22,6 +23,7 @@ import { SviModule } from './svi/svi.module';
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
     AuthModule,
+    AreasModule,
     UsuariosModule,
     IncidenciasModule,
     SerenosModule,
