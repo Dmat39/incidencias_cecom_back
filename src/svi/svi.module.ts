@@ -2,20 +2,18 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { SviService } from './svi.service';
-import { SviController } from './svi.controller';
 import { SviEventosController } from './svi-eventos.controller';
 import { IncidenciasModule } from '../incidencias/incidencias.module';
 import { AuditoriaModule } from '../auditoria/auditoria.module';
 
 @Module({
   imports: [
-    // Firma con el secreto del svi-backend, no con el de CECOM: el token
-    // que sale de aquí solo lo valida el SVI.
+    // El SVI ya no se usa desde CECOM. Solo se reciben sus avisos mientras quede
+    // personal de campo reportando con ISA; verifica con el secreto del svi-backend.
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('SVI_JWT_SECRET'),
-        signOptions: { expiresIn: config.get('SVI_JWT_EXPIRES_IN') ?? '8h' },
       }),
       inject: [ConfigService],
     }),
@@ -23,6 +21,6 @@ import { AuditoriaModule } from '../auditoria/auditoria.module';
     AuditoriaModule,
   ],
   providers: [SviService],
-  controllers: [SviController, SviEventosController],
+  controllers: [SviEventosController],
 })
 export class SviModule {}
