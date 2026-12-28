@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import * as turf from '@turf/turf';
+import type { Alcance } from '../auth/alcance';
 import { PrismaService } from '../prisma/prisma.service';
 
 function fmtLima(date: Date | null | undefined): string {
@@ -192,8 +193,8 @@ export class ReportesService {
     tipoCasoIds?: number[];
     subTipoCasoIds?: number[];
     jurisdiccionId?: number;
-  }): Promise<Buffer> {
-    const where: any = this.buildWhereFechas(filters.fechaInicio, filters.fechaFin);
+  }, alcance: Alcance): Promise<Buffer> {
+    const where: any = { ...alcance, ...this.buildWhereFechas(filters.fechaInicio, filters.fechaFin) };
     if (filters.unidadId)                 where.unidadId       = filters.unidadId;
     if (filters.situacionId)              where.situacionId    = filters.situacionId;
     if (filters.tipoCasoIds?.length)      where.tipoCasoId     = { in: filters.tipoCasoIds };
@@ -331,9 +332,10 @@ export class ReportesService {
     fechaInicio?: string;
     fechaFin?: string;
     polygon: [number, number][];
-  }): Promise<Buffer> {
+  }, alcance: Alcance): Promise<Buffer> {
     // Only fetch incidents that have coordinates
     const where: any = {
+      ...alcance,
       ...this.buildWhereFechas(dto.fechaInicio, dto.fechaFin),
       latitud:  { not: null },
       longitud: { not: null },

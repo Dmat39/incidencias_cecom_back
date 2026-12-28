@@ -61,7 +61,6 @@ export const REGLAS: Regla[] = [
   // ocurre cada pocos minutos y no aporta.
   { patron: /^auth\/(login|refresh)$/, modulo: 'Sesión', omitir: true },
   { patron: /^auth\/logout$/, modulo: 'Sesión', accion: 'LOGOUT' },
-  { patron: /^svi\/token$/, modulo: 'SVI', accion: 'INGRESO_SVI' },
   // Lo registra SviService con el validador como autor
   { patron: /^svi\/eventos$/, modulo: 'SVI', omitir: true },
   { patron: /^reportes\//, modulo: 'Reportes', accion: 'EXPORTAR' },
@@ -71,7 +70,14 @@ export const REGLAS: Regla[] = [
   { patron: /^panico-app\/alertas\/\d+\/estado$/, modulo: 'Botón de pánico', accion: 'CAMBIAR_ESTADO' },
   { patron: /^panico-app\/reportes\/\d+\/incidencia$/, modulo: 'Reportes de la app', accion: 'CREAR' },
   { patron: /^panico-app\/reportes\/\d+\/estado$/, modulo: 'Reportes de la app', accion: 'CAMBIAR_ESTADO' },
+  { patron: /^panico-app\/casos\/\w+\/\d+\/derivar$/, modulo: 'Validación general', accion: 'DERIVAR' },
+  { patron: /^panico-app\/personal\/\w+\/codigo$/, modulo: 'Personal', accion: 'GENERAR_CODIGO' },
+  { patron: /^panico-app\/correos\/\d+\/aprobar$/, modulo: 'Personal', accion: 'APROBAR_CORREO' },
+  { patron: /^panico-app\/correos\/\d+\/rechazar$/, modulo: 'Personal', accion: 'RECHAZAR_CORREO' },
+  { patron: /^panico-app\/personal\/\w+\/cerrar-sesion$/, modulo: 'Personal', accion: 'CERRAR_SESION' },
+  { patron: /^panico-app\/personal\/\w+\/quitar-acceso$/, modulo: 'Personal', accion: 'QUITAR_ACCESO' },
   { patron: /^panico-app\/usuarios\/bloquear$/, modulo: 'Botón de pánico', accion: 'BLOQUEAR' },
+  { patron: /^panico-app\/usuarios\/\d+\/restablecer-password$/, modulo: 'Botón de pánico', accion: 'RESTABLECER_CLAVE' },
   { patron: /^panico-app\/usuarios\/\d+\/desbloquear$/, modulo: 'Botón de pánico', accion: 'DESBLOQUEAR' },
 
   { patron: /^incidencias\/\d+\/estado$/, modulo: 'Incidencias', accion: 'CAMBIAR_ESTADO', modelo: INCIDENCIA },
@@ -103,20 +109,6 @@ export const REGLAS: Regla[] = [
       campo: 'roles',
       cargar: async (prisma, id) =>
         nombres(await prisma.usuarioRol.findMany({ where: { usuarioId: id }, include: { rol: true } }), (r) => r.rol?.nombre),
-    },
-  },
-  {
-    patron: /^usuarios\/\d+\/jurisdicciones$/,
-    modulo: 'Usuarios',
-    accion: 'ASIGNAR',
-    modelo: USUARIO,
-    relacion: {
-      campo: 'jurisdicciones',
-      cargar: async (prisma, id) =>
-        nombres(
-          await prisma.usuarioJurisdiccionAsignada.findMany({ where: { usuarioId: id }, include: { jurisdiccion: true } }),
-          (r) => r.jurisdiccion?.nombre,
-        ),
     },
   },
   { patron: /^usuarios(\/\d+)?$/, modulo: 'Usuarios', modelo: USUARIO },
@@ -154,6 +146,7 @@ export const REGLAS: Regla[] = [
 
   // Puntos GPS de las unidades: son miles al día, no son acciones de usuario
   { patron: /^rutas/, modulo: 'Rutas', omitir: true },
+  { patron: /^gestionate\/sincronizar$/, modulo: 'Personal', accion: 'SINCRONIZAR' },
   { patron: /^gestionate\//, modulo: 'Personal' },
   ...Object.entries(CATALOGOS).map(([seg, modelo]) => ({
     patron: new RegExp(`^catalogos/${seg}(/\\d+)?$`),
@@ -164,6 +157,7 @@ export const REGLAS: Regla[] = [
 
 /** Llaves foráneas que se muestran con su nombre y no con el id. */
 export const FK_LEGIBLES: Record<string, ModeloAuditado> = {
+  areaId:             M('area', 'nombre'),
   unidadId:           M('unidad'),
   tipoCasoId:         M('tipoCaso'),
   subTipoCasoId:      M('subTipoCaso'),

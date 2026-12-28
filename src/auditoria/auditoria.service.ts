@@ -21,6 +21,13 @@ export type AccionAuditoria =
   | 'EXPORTAR'
   | 'BLOQUEAR'
   | 'DESBLOQUEAR'
+  | 'RESTABLECER_CLAVE'
+  | 'CERRAR_SESION'
+  | 'QUITAR_ACCESO'
+  | 'APROBAR_CORREO'
+  | 'RECHAZAR_CORREO'
+  | 'GENERAR_CODIGO'
+  | 'DERIVAR'
   | 'SINCRONIZAR'
   // Validación en el SVI
   | 'SELECCIONAR'

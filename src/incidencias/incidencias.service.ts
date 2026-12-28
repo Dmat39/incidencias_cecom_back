@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, InternalServerErrorException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ConflictException, InternalServerErrorException, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateIncidenciaDto } from './dto/create-incidencia.dto';
@@ -7,6 +7,7 @@ import {
   UpdateEstadoDto,
   UpdateAtencionDto,
 } from './dto/update-incidencia.dto';
+import type { Alcance } from '../auth/alcance';
 import { FilterIncidenciaDto } from './dto/filter-incidencia.dto';
 import { IncidenciasGateway } from './incidencias.gateway';
 import { EvidenciasService } from 'src/evidencias/evidencias.service';
@@ -35,7 +36,10 @@ function limaEndOfDay(dateStr: string): Date {
  */
 const PREFIJO_VALIDO = /^[A-Z]{1,6}$/;
 
+const MAX_INTENTOS_CODIGO = 10;
+
 const INCLUDE_INCIDENCIA = {
+  area: { select: { id: true, codigo: true, nombre: true } },
   unidad: true,
   tipoCaso: true,
   subTipoCaso: true,
@@ -56,17 +60,19 @@ const INCLUDE_INCIDENCIA = {
 
 @Injectable()
 export class IncidenciasService {
+  private readonly logger = new Logger(IncidenciasService.name);
+
   constructor(
     private prisma: PrismaService,
     private gateway: IncidenciasGateway,
     private evidenciasService: EvidenciasService,
   ) {}
 
-  async findAll(filters: FilterIncidenciaDto) {
+  async findAll(filters: FilterIncidenciaDto, alcance: Alcance) {
     const { page = 1, limit = 20, fechaInicio, fechaFin, search, ...rest } = filters;
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: any = { ...alcance };
     if (fechaInicio || fechaFin) {
       where.registradoEn = {};
       // Perú = UTC-5: inicio del día 00:00 PET = 05:00 UTC; fin del día 23:59:59.999 PET = 04:59:59.999 UTC del día siguiente
@@ -112,25 +118,26 @@ export class IncidenciasService {
     };
   }
 
-  async findOne(id: number) {
-    const inc = await this.prisma.incidencia.findUnique({
-      where: { id },
+  /** Fuera del alcance responde 404, igual que si no existiera. */
+  async findOne(id: number, alcance: Alcance) {
+    const inc = await this.prisma.incidencia.findFirst({
+      where: { id, ...alcance },
       include: INCLUDE_INCIDENCIA,
     });
     if (!inc) throw new NotFoundException(`Incidencia #${id} no encontrada`);
     return inc;
   }
 
-  async findByCodigo(codigo: string) {
-    const inc = await this.prisma.incidencia.findUnique({
-      where: { codigoIncidencia: codigo },
+  async findByCodigo(codigo: string, alcance: Alcance) {
+    const inc = await this.prisma.incidencia.findFirst({
+      where: { codigoIncidencia: codigo, ...alcance },
       include: INCLUDE_INCIDENCIA,
     });
     if (!inc) throw new NotFoundException(`Incidencia ${codigo} no encontrada`);
     return inc;
   }
 
-  async getDashboardStats(fechaInicio?: string, fechaFin?: string, tipoCasoIds?: number[], subTipoCasoIds?: number[]) {
+  async getDashboardStats(alcance: Alcance, fechaInicio?: string, fechaFin?: string, tipoCasoIds?: number[], subTipoCasoIds?: number[]) {
     // Default: lunes de la semana actual → hoy, calculados en zona Lima
     const todayLima = limaDate();
     const todayRef  = new Date(todayLima + 'T12:00:00Z'); // mediodía UTC del día Lima actual
@@ -143,7 +150,7 @@ export class IncidenciasService {
 
     const desde = limaStartOfDay(fechaInicio || defaultInicio);
     const hasta  = limaEndOfDay(fechaFin    || defaultFin);
-    const where: any = { registradoEn: { gte: desde, lte: hasta } };
+    const where: any = { ...alcance, registradoEn: { gte: desde, lte: hasta } };
     if (tipoCasoIds?.length)    where.tipoCasoId    = { in: tipoCasoIds };
     if (subTipoCasoIds?.length) where.subTipoCasoId = { in: subTipoCasoIds };
 
@@ -235,7 +242,7 @@ export class IncidenciasService {
     };
   }
 
-  async findMapa(fechaInicio?: string, fechaFin?: string, turno?: string) {
+  async findMapa(alcance: Alcance, fechaInicio?: string, fechaFin?: string, turno?: string) {
     const desdeDia = fechaInicio || limaDate();
     const hastaDia = fechaFin   || limaDate();
 
@@ -250,7 +257,7 @@ export class IncidenciasService {
       registradoEn: true,
     };
 
-    const BASE = { latitud: { not: null }, longitud: { not: null } };
+    const BASE = { ...alcance, latitud: { not: null }, longitud: { not: null } };
 
     if (turno === 'mañana' || turno === 'tarde' || turno === 'noche') {
       const ranges: Array<{ gte: Date; lte: Date }> = [];
@@ -291,38 +298,67 @@ export class IncidenciasService {
     });
   }
 
-  async findCalor() {
+  async findCalor(alcance: Alcance) {
     return this.prisma.incidencia.findMany({
-      where: { latitud: { not: null }, longitud: { not: null } },
+      where: { ...alcance, latitud: { not: null }, longitud: { not: null } },
       select: { latitud: true, longitud: true },
     });
   }
 
-  async create(dto: CreateIncidenciaDto, usuarioId: number) {
-    const codigoIncidencia = await this.generarCodigo(dto.medioId);
-
-    let incidencia: any;
-    try {
-      incidencia = await this.prisma.incidencia.create({
-        data: {
-          ...dto,
-          ...this.normalizarMotos(dto),
-          ocurridoEn: dto.ocurridoEn ? new Date(dto.ocurridoEn + '-05:00') : undefined,
-          codigoIncidencia,
-          usuarioId,
-          registradoEn: new Date(),
-        },
-        include: INCLUDE_INCIDENCIA,
-      });
-    } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        throw new ConflictException('Ya existe una incidencia con ese código. Por favor intente nuevamente.');
-      }
-      throw new InternalServerErrorException('Error al registrar la incidencia. Intente nuevamente.');
+  /** La incidencia nace en el área de quien la registra. */
+  async create(dto: CreateIncidenciaDto, usuario: { id: number; areaId: number }, alertaAppId?: number) {
+    const area = await this.prisma.area.findUniqueOrThrow({ where: { id: usuario.areaId }, select: { usaTipos: true } });
+    if (area.usaTipos && !(dto.unidadId && dto.tipoCasoId && dto.subTipoCasoId)) {
+      throw new BadRequestException('La unidad, el tipo y el subtipo de caso son obligatorios');
     }
-
+    const incidencia = await this.registrar({
+      ...dto,
+      ...(area.usaTipos ? {} : { unidadId: null, tipoCasoId: null, subTipoCasoId: null }),
+      ...this.normalizarMotos(dto),
+      ocurridoEn: dto.ocurridoEn ? new Date(dto.ocurridoEn + '-05:00') : undefined,
+      alertaAppId,
+      usuarioId: usuario.id,
+      areaId: usuario.areaId,
+      registradoEn: new Date(),
+    });
     this.gateway.emitNuevaIncidencia(incidencia);
     return incidencia;
+  }
+
+  /**
+   * Guarda la incidencia con su código. Si el código ya estaba usado toma el siguiente;
+   * si el aviso de la app ya tenía incidencia responde 409 con ese código.
+   */
+  async registrar(data: Prisma.IncidenciaUncheckedCreateInput) {
+    for (let intento = 1; ; intento++) {
+      const codigoIncidencia = await this.generarCodigo(data.medioId ?? undefined);
+      try {
+        return await this.prisma.incidencia.create({ data: { ...data, codigoIncidencia }, include: INCLUDE_INCIDENCIA });
+      } catch (e) {
+        const repetido = e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002' ? String(e.meta?.target) : '';
+        if (repetido.includes('AppId')) {
+          await this.exigirSinIncidencia({ alertaAppId: data.alertaAppId, reporteAppId: data.reporteAppId });
+        }
+        if (repetido.includes('codigoIncidencia') && intento < MAX_INTENTOS_CODIGO) {
+          await this.adelantarContador(codigoIncidencia);
+          continue;
+        }
+        this.logger.error(`No se registró la incidencia: ${(e as Error).message}`);
+        throw new InternalServerErrorException('Error al registrar la incidencia. Intente nuevamente.');
+      }
+    }
+  }
+
+  /** 409 si el aviso de la app ya tiene su incidencia. */
+  async exigirSinIncidencia(origen: { alertaAppId?: number | null; reporteAppId?: number | null }) {
+    const { alertaAppId, reporteAppId } = origen;
+    const ya = await this.prisma.incidencia.findFirst({
+      where: alertaAppId ? { alertaAppId } : { reporteAppId: reporteAppId! },
+      select: { codigoIncidencia: true },
+    });
+    if (!ya) return;
+    const aviso = alertaAppId ? `La alerta SOS #${alertaAppId}` : `El reporte #${reporteAppId}`;
+    throw new ConflictException(`${aviso} ya tiene la incidencia ${ya.codigoIncidencia}`);
   }
 
   /**
@@ -356,8 +392,8 @@ export class IncidenciasService {
     );
   }
 
-  async update(id: number, dto: UpdateIncidenciaDto, roles: string[] = []) {
-    const actual = await this.findOne(id);
+  async update(id: number, dto: UpdateIncidenciaDto, alcance: Alcance, roles: string[] = []) {
+    const actual = await this.findOne(id, alcance);
     this.assertPuedeCambiarMedio(actual.medioId, dto.medioId, roles);
     const incidencia = await this.prisma.incidencia.update({
       where: { id },
@@ -368,8 +404,8 @@ export class IncidenciasService {
     return incidencia;
   }
 
-  async updateEstado(id: number, dto: UpdateEstadoDto) {
-    await this.findOne(id);
+  async updateEstado(id: number, dto: UpdateEstadoDto, alcance: Alcance) {
+    await this.findOne(id, alcance);
     const incidencia = await this.prisma.incidencia.update({
       where: { id },
       data: dto,
@@ -379,8 +415,8 @@ export class IncidenciasService {
     return incidencia;
   }
 
-  async updateAtencion(id: number, dto: UpdateAtencionDto, roles: string[] = []) {
-    const actual = await this.findOne(id);
+  async updateAtencion(id: number, dto: UpdateAtencionDto, alcance: Alcance, roles: string[] = []) {
+    const actual = await this.findOne(id, alcance);
     this.assertPuedeCambiarMedio(actual.medioId, dto.medioId, roles);
     const incidencia = await this.prisma.incidencia.update({
       where: { id },
@@ -394,8 +430,8 @@ export class IncidenciasService {
     return incidencia;
   }
 
-  async updateSerenos(id: number, serenosIds: number[]) {
-    await this.findOne(id);
+  async updateSerenos(id: number, serenosIds: number[], alcance: Alcance) {
+    await this.findOne(id, alcance);
     await this.prisma.incidenciaSereno.deleteMany({ where: { incidenciaId: id } });
     if (serenosIds?.length) {
       await this.prisma.incidenciaSereno.createMany({
@@ -403,19 +439,19 @@ export class IncidenciasService {
         skipDuplicates: true,
       });
     }
-    return this.findOne(id);
+    return this.findOne(id, alcance);
   }
 
-  async remove(id: number) {
-    await this.findOne(id);
+  async remove(id: number, alcance: Alcance) {
+    await this.findOne(id, alcance);
     return this.prisma.incidencia.delete({ where: { id } });
   }
 
-  async getMetricasOperadores(fechaInicio?: string, fechaFin?: string) {
+  async getMetricasOperadores(alcance: Alcance, fechaInicio?: string, fechaFin?: string) {
     const todayLima = limaDate();
     const desde = limaStartOfDay(fechaInicio || todayLima);
     const hasta  = limaEndOfDay(fechaFin    || todayLima);
-    const where  = { registradoEn: { gte: desde, lte: hasta } };
+    const where  = { ...alcance, registradoEn: { gte: desde, lte: hasta } };
 
     // Traer todas las incidencias del rango con datos necesarios
     const incidencias = await this.prisma.incidencia.findMany({
@@ -540,15 +576,35 @@ export class IncidenciasService {
     return codigo;
   }
 
+  /** El contador quedó atrás (p. ej. base restaurada): salta al último código que existe. */
+  private async adelantarContador(repetido: string) {
+    const serie = repetido.slice(0, -5); // prefijo + año; el correlativo tiene 5 cifras o más
+    const [, prefijo, anio] = /^(.+?)(\d{4})\d*$/.exec(serie) ?? [];
+    if (!prefijo) return;
+    const seqName = `seq_incidencia_${prefijo}_${anio}`;
+    await this.prisma.$queryRawUnsafe(
+      `SELECT setval('"${seqName}"', GREATEST(nextval('"${seqName}"'), (
+         SELECT max(substring("codigoIncidencia" from ${prefijo.length + 5})::bigint)
+         FROM "incidencias" WHERE "codigoIncidencia" ~ '^${prefijo}${anio}[0-9]{5,9}$'
+       )))::text`,
+    );
+  }
+
   async generarCodigo(medioId?: number): Promise<string> {
     const prefijo = await this.prefijoDeMedio(medioId);
-    const anio = new Date().getFullYear();
+    const anio = limaDate().slice(0, 4);
     const seqName = `seq_incidencia_${prefijo}_${anio}`;
 
-    // Crear secuencia si no existe (idempotente)
-    await this.prisma.$executeRawUnsafe(
-      `CREATE SEQUENCE IF NOT EXISTS "${seqName}" START 1`,
+    // Primer código del año: el candado evita que dos registros simultáneos choquen al crearla
+    const [{ existe }] = await this.prisma.$queryRawUnsafe<[{ existe: boolean }]>(
+      `SELECT to_regclass('"${seqName}"') IS NOT NULL AS existe`,
     );
+    if (!existe) {
+      await this.prisma.$transaction([
+        this.prisma.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('${seqName}'))`),
+        this.prisma.$executeRawUnsafe(`CREATE SEQUENCE IF NOT EXISTS "${seqName}" START 1`),
+      ]);
+    }
 
     const result = (await this.prisma.$queryRawUnsafe(
       `SELECT nextval('"${seqName}"')`,
