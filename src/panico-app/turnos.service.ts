@@ -59,6 +59,15 @@ export class TurnosService implements OnModuleInit, OnModuleDestroy {
     this.gateway.alDesconectar = (socketId) => {
       for (const [clave, t] of this.turnos) if (t.sockets.delete(socketId) && !t.sockets.size) this.esperar(clave, t);
     };
+    // Le quitaron el permiso sobre un caso que tiene abierto: queda libre para quien sí puede
+    this.gateway.alCambiarPermisos = (user) => {
+      const puede = user.modulos.includes('alertas') && actua(user);
+      for (const [clave, t] of this.turnos) {
+        if (t.usuarioId !== user.id || (puede && alcanza(user.ambitos, t.aviso))) continue;
+        t.sockets.clear();
+        void this.liberar(clave, t);
+      }
+    };
     const ciclo = () => this.rescatar()
       .catch((e) => this.logger.warn(`No se revisaron los casos abandonados: ${e.message}`))
       .finally(() => { this.reloj = setTimeout(ciclo, RESCATE_MS); });

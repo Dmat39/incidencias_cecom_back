@@ -200,7 +200,7 @@ export class UsuariosService {
 
     const roleIds = await this.rolesPara(roles ?? [], [], autor, false);
 
-    return this.prisma.usuario.create({
+    const creado = await this.prisma.usuario.create({
       data: {
         ...rest,
         nombres: persona.nombres,
@@ -211,6 +211,8 @@ export class UsuariosService {
       },
       select: SELECT_USUARIO,
     });
+    this.gateway.permisosCambiaron(creado.id);
+    return creado;
   }
 
   async update(id: number, dto: UpdateUsuarioDto, autor: UsuarioSesion) {
@@ -253,17 +255,21 @@ export class UsuariosService {
       data.roles = { deleteMany: {}, create: roleIds.map((rolId) => ({ rolId })) };
     }
 
-    return this.prisma.usuario.update({
-      where: { id },
-      data,
-      select: SELECT_USUARIO,
-    });
+    // De uno en uno: si dos personas guardan la misma cuenta a la vez, queda el último cambio y no una mezcla
+    const [, guardado] = await this.prisma.$transaction([
+      this.prisma.$queryRaw`SELECT 1 FROM "usuarios" WHERE "id" = ${id} FOR UPDATE`,
+      this.prisma.usuario.update({ where: { id }, data, select: SELECT_USUARIO }),
+    ]);
+    this.gateway.permisosCambiaron(id);
+    return guardado;
   }
 
   async remove(id: number, autor: UsuarioSesion) {
     if (id === autor.id) throw new ForbiddenException('No puedes eliminar tu propia cuenta');
     await this.gestionable(id, autor);
-    return this.prisma.usuario.delete({ where: { id }, select: SELECT_USUARIO });
+    const eliminado = await this.prisma.usuario.delete({ where: { id }, select: SELECT_USUARIO });
+    this.gateway.permisosCambiaron(id);
+    return eliminado;
   }
 
   async getRoles(id: number, autor: UsuarioSesion) {

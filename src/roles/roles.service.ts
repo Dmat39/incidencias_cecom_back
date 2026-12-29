@@ -50,6 +50,11 @@ export class RolesService {
     return rol;
   }
 
+  /** Dentro de una transacción: dos cambios del mismo rol se guardan uno tras otro. */
+  private reservar(id: number) {
+    return this.prisma.$queryRaw`SELECT 1 FROM "roles" WHERE "id" = ${id} FOR UPDATE`;
+  }
+
   private async validarPermisos(permisoIds: number[] | undefined) {
     const ids = Array.isArray(permisoIds) ? [...new Set(permisoIds)] : [];
     if (!ids.length) throw new BadRequestException('Elige al menos un módulo');
@@ -143,6 +148,7 @@ export class RolesService {
     await this.editable(id);
     const ids = await this.validarPermisos(permisoIds);
     await this.prisma.$transaction([
+      this.reservar(id),
       this.prisma.rolPermiso.deleteMany({ where: { rolId: id } }),
       this.prisma.rolPermiso.createMany({ data: ids.map((permisoId) => ({ rolId: id, permisoId })) }),
     ]);
@@ -153,6 +159,7 @@ export class RolesService {
     await this.editable(id);
     const ids = await this.validarJurisdicciones(jurisdiccionIds);
     await this.prisma.$transaction([
+      this.reservar(id),
       this.prisma.rolJurisdiccion.deleteMany({ where: { rolId: id } }),
       this.prisma.rolJurisdiccion.createMany({ data: ids.map((jurisdiccionId) => ({ rolId: id, jurisdiccionId })) }),
     ]);

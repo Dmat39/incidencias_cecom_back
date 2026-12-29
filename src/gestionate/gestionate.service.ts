@@ -5,6 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { firstValueFrom } from 'rxjs';
+import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   areaDeSubgerencia, EmpleadoGestionate, ESTADO_ACTIVO, ESTADO_RETIRADO, unicosPorDni,
@@ -43,6 +44,7 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
     private readonly http: HttpService,
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
+    private readonly gateway: IncidenciasGateway,
   ) {}
 
   onModuleInit() {
@@ -116,6 +118,7 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
       this.prisma.$executeRaw`
         UPDATE "personal" SET "estado" = ${ESTADO_RETIRADO} WHERE "sincronizadoEn" < now()`,
     ]);
+    this.gateway.revisarSesiones(); // a quien cesaron se le cierra ya
     this.logger.log(`Personal actualizado desde Gestionate: ${filas.length} registros, ${activos} activos`);
     return { total: filas.length, activos };
   }

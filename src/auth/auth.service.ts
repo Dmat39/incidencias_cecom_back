@@ -115,10 +115,13 @@ export class AuthService {
   }
 
   async me(user: UsuarioSesion) {
-    const area = await this.prisma.area.findUnique({
-      where: { id: user.areaId },
-      select: { id: true, codigo: true, nombre: true, usaTipos: true },
-    });
+    const [area, datos] = await Promise.all([
+      this.prisma.area.findUnique({
+        where: { id: user.areaId },
+        select: { id: true, codigo: true, nombre: true, usaTipos: true },
+      }),
+      this.prisma.usuario.findUnique({ where: { id: user.id }, select: { nombres: true, apellidos: true, email: true } }),
+    ]);
 
     // Los módulos los calcula ya JwtStrategy contra la BD. Se reutilizan tal
     // cual para que el menú del front y RolesGuard nunca puedan divergir.
@@ -127,6 +130,7 @@ export class AuthService {
     return {
       id: user.id,
       username: user.username,
+      ...datos,
       roles: user.roles,
       modulosPermitidos,
       acciones: user.acciones,

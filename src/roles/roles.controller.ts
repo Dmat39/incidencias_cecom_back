@@ -7,6 +7,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RequierePermiso } from '../auth/decorators/permisos.decorator';
+import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { type AlcanceRol, RolesService } from './roles.service';
 
 @ApiTags('Roles')
@@ -15,7 +16,14 @@ import { type AlcanceRol, RolesService } from './roles.service';
 @Roles('admin')
 @Controller('roles')
 export class RolesController {
-  constructor(private rolesService: RolesService) {}
+  constructor(private rolesService: RolesService, private gateway: IncidenciasGateway) {}
+
+  /** Quien tenga CECOM abierto lo ve al momento, sin volver a ingresar */
+  private async avisando<T>(cambio: Promise<T>) {
+    const res = await cambio;
+    this.gateway.permisosCambiaron();
+    return res;
+  }
 
   @Get()
   @RequierePermiso('usuarios')
@@ -41,7 +49,7 @@ export class RolesController {
   @Post()
   @ApiOperation({ summary: 'Crear nuevo rol' })
   create(@Body() body: { nombre: string; descripcion?: string; permisoIds?: number[]; jurisdiccionIds?: number[] } & AlcanceRol) {
-    return this.rolesService.create(body);
+    return this.avisando(this.rolesService.create(body));
   }
 
   @Patch(':id')
@@ -50,13 +58,13 @@ export class RolesController {
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { nombre?: string; descripcion?: string } & AlcanceRol,
   ) {
-    return this.rolesService.update(id, body);
+    return this.avisando(this.rolesService.update(id, body));
   }
 
   @Delete(':id')
   @ApiOperation({ summary: 'Eliminar rol (solo si no tiene usuarios asignados)' })
   remove(@Param('id', ParseIntPipe) id: number) {
-    return this.rolesService.remove(id);
+    return this.avisando(this.rolesService.remove(id));
   }
 
   @Patch(':id/permisos')
@@ -65,7 +73,7 @@ export class RolesController {
     @Param('id', ParseIntPipe) id: number,
     @Body('permisoIds') permisoIds: number[],
   ) {
-    return this.rolesService.asignarPermisos(id, permisoIds ?? []);
+    return this.avisando(this.rolesService.asignarPermisos(id, permisoIds ?? []));
   }
 
   @Patch(':id/jurisdicciones')
@@ -74,6 +82,6 @@ export class RolesController {
     @Param('id', ParseIntPipe) id: number,
     @Body('jurisdiccionIds') jurisdiccionIds: number[],
   ) {
-    return this.rolesService.asignarJurisdicciones(id, jurisdiccionIds ?? []);
+    return this.avisando(this.rolesService.asignarJurisdicciones(id, jurisdiccionIds ?? []));
   }
 }

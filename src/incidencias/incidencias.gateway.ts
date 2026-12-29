@@ -9,6 +9,7 @@ import { Namespace, Socket } from 'socket.io';
 import { Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import type { UsuarioSesion } from '../auth/alcance';
 import { alcanza, type Ambito, type Aviso } from '../auth/ambito';
 import { JwtStrategy, type JwtPayload } from '../auth/strategies/jwt.strategy';
 import { PrismaService } from '../prisma/prisma.service';
@@ -31,6 +32,8 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
 
   /** Quien lleva los turnos de los casos se entera aquí de que se cerró una pestaña */
   alDesconectar?: (socketId: string) => void;
+  /** Y aquí, de que a alguien le cambiaron lo que puede ver o hacer */
+  alCambiarPermisos?: (user: UsuarioSesion) => void;
 
   constructor(
     private readonly jwt: JwtService,
@@ -46,8 +49,46 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
     if (user.modulos.includes('usuarios')) salas.add(salaUsuarios(user.areaId));
     if (user.modulos.includes('alertas')) salas.add(SALA_ALERTAS);
     client.data.ambitos = user.ambitos;
+    client.data.permisos = JSON.stringify([
+      user.areaId, ...[user.roles, user.modulos, user.acciones, user.areaIds, user.ambitos.map((a) => JSON.stringify(a))].map((l) => [...l].sort()),
+    ]);
     for (const sala of client.rooms) if (sala !== client.id && !salas.has(sala)) await client.leave(sala);
     await client.join([...salas]);
+    return user;
+  }
+
+  /** Una revisión a la vez por pestaña: así la última lectura de sus permisos es la que queda. */
+  private revisar(client: Socket, avisar = false): Promise<void> {
+    client.data.revision = ((client.data.revision as Promise<void>) ?? Promise.resolve()).then(async () => {
+      if (!client.connected) return;
+      const antes = client.data.permisos;
+      try {
+        const user = await this.ubicar(client, client.data.sesion);
+        const cambio = antes !== client.data.permisos;
+        if (cambio) this.alCambiarPermisos?.(user);
+        if (cambio || avisar) client.emit('sesion-cambio', {});
+      } catch (e: any) {
+        if (e instanceof UnauthorizedException) {
+          client.emit('sesion-cambio', {}); // su pantalla vuelve al ingreso
+          client.disconnect(true);
+        } else this.logger.warn(`No se pudo revisar la sesión de ${client.id}: ${e.message}`);
+      }
+    });
+    return client.data.revision;
+  }
+
+  /** Aplica ya, en las pestañas abiertas, lo que cambió en los permisos. Solo se avisa a quien le cambió algo. */
+  revisarSesiones() {
+    for (const socket of this.server?.sockets.values() ?? []) void this.revisar(socket);
+  }
+
+  /** Se guardó un rol o una cuenta. Con `usuarioId`, esa persona actualiza su pantalla aunque sus permisos sean los mismos. */
+  permisosCambiaron(usuarioId?: number) {
+    for (const socket of this.server.sockets.values()) {
+      const suya = (socket.data.sesion as JwtPayload).sub === usuarioId;
+      if (usuarioId === undefined || suya) void this.revisar(socket, suya);
+    }
+    this.server.emit('usuarios-cambio', {});
   }
 
   /** Exige la sesión de CECOM y pone a cada cliente en las salas de lo que puede ver. */
@@ -57,8 +98,8 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
         const payload = await this.jwt.verifyAsync<JwtPayload>(String(client.handshake.auth?.token ?? ''), {
           secret: this.config.getOrThrow<string>('JWT_SECRET'),
         });
-        await this.ubicar(client, payload);
         client.data.sesion = payload;
+        await this.ubicar(client, payload);
         next();
       } catch {
         next(new Error('no-autorizado'));
@@ -68,12 +109,9 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
 
   handleConnection(client: Socket) {
     this.logger.log(`Cliente conectado: ${client.id}`);
-    // Con la pantalla abierta: si lo cesan se desconecta; si cambia su rol, cambia lo que recibe
-    const revision = setInterval(() => {
-      this.ubicar(client, client.data.sesion).catch((e) => {
-        if (e instanceof UnauthorizedException) client.disconnect(true);
-      });
-    }, REVISAR_SESION_MS);
+    void this.revisar(client); // por si algo cambió mientras se conectaba
+    // Respaldo: los cambios se aplican al guardarse (permisosCambiaron)
+    const revision = setInterval(() => void this.revisar(client), REVISAR_SESION_MS);
     client.once('disconnect', () => clearInterval(revision));
   }
 
