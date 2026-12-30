@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Patch, Body, Param, HttpCode, UseGuards, ParseIntPipe } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, HttpCode, UseGuards, ParseIntPipe, Query } from '@nestjs/common';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -9,8 +9,10 @@ import { CreateIncidenciaDto } from '../incidencias/dto/create-incidencia.dto';
 import { RequiereAccion } from '../auth/decorators/accion.decorator';
 import { HistorialAppService } from './historial-app.service';
 import { TurnosService } from './turnos.service';
+import { ListarUsuariosAppDto } from './dto/listar-usuarios-app.dto';
 import { LlaveAppGuard } from './llave-app.guard';
 import { PanicoAppService } from './panico-app.service';
+import { PeriodoDto } from './reportes-app.controller';
 
 @Controller('panico-app')
 export class PanicoAppController {
@@ -110,13 +112,13 @@ export class PanicoAppController {
     return this.turnos.enTurno('sos', id, user, () => this.service.registrarIncidencia(id, dto, user));
   }
 
-  /** Estadísticas para el dashboard */
+  /** Lo que llegó a Validación general en el periodo, para el panel general */
   @Get('stats')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  obtenerStats(@CurrentUser() user: UsuarioSesion) {
-    return this.historial.stats(user);
+  obtenerStats(@CurrentUser() user: UsuarioSesion, @Query() q: PeriodoDto) {
+    return this.historial.stats(user, q.desde, q.hasta);
   }
 
   /** Cambia el estado de una alerta en panico-backend (proxy autenticado) */
@@ -172,13 +174,13 @@ export class PanicoAppController {
     return this.service.restablecerPassword(id);
   }
 
-  /** Lista todos los vecinos registrados en la app (proxy a panico-backend) */
+  /** Cuentas de la app, por páginas (proxy a panico-backend) */
   @Get('usuarios')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  async listarUsuarios() {
-    return this.service.listarUsuariosApp();
+  async listarUsuarios(@Query() q: ListarUsuariosAppDto) {
+    return this.service.listarUsuariosApp(q);
   }
 
   /** Historial de bloqueos de un vecino (proxy a panico-backend) */

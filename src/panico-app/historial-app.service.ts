@@ -1,17 +1,15 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
 import { alcanza, OTRAS_AREAS, VECINOS, type Aviso } from '../auth/ambito';
 import type { UsuarioSesion } from '../auth/alcance';
 import { PanicoAppService } from './panico-app.service';
-import type { HistorialAppDto, Registro } from './reportes-app.controller';
-import { ReportesAppService, type ReporteRemoto } from './reportes-app.service';
-
-type Incidencia = { id: number; codigoIncidencia: string };
+import type { EstadoReporte, HistorialAppDto, Registro } from './reportes-app.controller';
+import { ABIERTOS, IndiceCasosService, type AlertaRemota, type Caso, type Clase, type Detalle } from './indice-casos.service';
+import { ReportesAppService, conCodigo } from './reportes-app.service';
 
 /** El botón SOS cuenta como un tipo más dentro de Emergencias. */
 export const SUBTIPO_SOS = 'SOS';
 
-export type Clase = 'sos' | 'reporte';
+export type { Clase };
 
 const MIN_MOTIVO = 5;
 
@@ -22,20 +20,40 @@ const NOMBRE_OTRAS = 'Otras áreas';
 const clave = (s: string) =>
   s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 
-const ABIERTOS = ['RECIBIDA', 'ATENDIENDO', 'RECIBIDO', 'EN_ATENCION'];
+const claves = new Map<string, string>();
+/** Los subtipos salen de un catálogo: cada texto se convierte una sola vez */
+const claveDe = (s: string) => {
+  let c = claves.get(s);
+  if (c === undefined) claves.set(s, (c = clave(s)));
+  return c;
+};
+
 const DESCARTADOS = ['FALSA', 'CERRADO'];
+const registroDe = ({ incidencia, estado }: Caso): Registro =>
+  incidencia ? 'con_codigo' : ABIERTOS.includes(estado) ? 'por_validar' : DESCARTADOS.includes(estado) ? 'descartado' : 'sin_codigo';
+const DIA_MS = 24 * 60 * 60_000;
+/** Días en hora de Lima, que no tiene horario de verano */
+const inicioDia = (dia: string) => Date.parse(`${dia}T00:00:00-05:00`);
+const entre = (desde?: string, hasta?: string) => {
+  const [a, b] = [desde ? inicioDia(desde) : -Infinity, hasta ? inicioDia(hasta) + DIA_MS : Infinity];
+  return ({ fecha }: Caso) => fecha >= a && fecha < b;
+};
+const MAX_RESULTADOS = 30;
 const CONCILIAR_CADA_MS = Number(process.env.PANICO_CONCILIAR_MS ?? 2 * 60 * 1000);
 
-export type Fila = Awaited<ReturnType<HistorialAppService['listar']>>['data'][number];
+export type Fila = ReturnType<HistorialAppService['fila']>;
 
 /** Lista única de lo que llegó de la app (SOS y reportes) y si terminó o no en Registro general. */
 @Injectable()
 export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(HistorialAppService.name);
   private reloj?: NodeJS.Timeout;
+  /** Varias personas miran lo mismo a la vez: mientras no cambie ningún caso, se calcula una sola vez */
+  private readonly resultados = new Map<string, unknown>();
+  private version = -1;
 
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly indice: IndiceCasosService,
     private readonly panico: PanicoAppService,
     private readonly reportes: ReportesAppService,
   ) {}
@@ -51,59 +69,71 @@ export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
     clearTimeout(this.reloj);
   }
 
-  /** Todo lo que llegó y le toca a este usuario según su rol, con el área responsable de cada caso. */
-  private async filas(user: UsuarioSesion, fecha?: string) {
-    const [alertas, reportes, deAlertas, deReportes, areas, derivadas] = await Promise.all([
-      this.panico.traerTodo<any>('alerts', fecha),
-      this.panico.traerTodo<ReporteRemoto>('reportes', fecha),
-      this.panico.codigosDeAlertas(),
-      this.reportes.codigosDeReportes(),
-      this.prisma.area.findMany({ where: { habilitado: true }, orderBy: { id: 'asc' }, select: { codigo: true, nombre: true } }),
-      this.prisma.derivacion.findMany({
-        where: { medio: 'AREA' }, orderBy: { id: 'asc' }, select: { clase: true, avisoId: true, rolId: true, area: { select: { codigo: true, nombre: true } } },
-      }),
-    ]);
-    const derivadaA = new Map(derivadas.map((d) => [`${d.clase}-${d.avisoId}`, { ...d.area!, rolId: d.rolId }])); // queda la última
-    const deReporte = (r: ReporteRemoto) =>
-      r.esPersonal ? areas.find((a) => a.nombre === r.area) ?? { codigo: OTRAS_AREAS, nombre: NOMBRE_OTRAS } : { codigo: VECINOS, nombre: NOMBRE_VECINOS };
-    const registroDe = (inc: Incidencia | null, estado: string): Registro =>
-      inc ? 'con_codigo' : ABIERTOS.includes(estado) ? 'por_validar' : DESCARTADOS.includes(estado) ? 'descartado' : 'sin_codigo';
-    const aviso = (categoria: string, origen: string, lugar?: { id: number } | null, derivada?: { codigo: string; rolId: number | null }): Aviso =>
-      ({ categoria, origen: derivada?.codigo ?? origen, lugar: lugar?.id ?? null, rolId: derivada?.rolId });
+  private recordar<T>(clave: string, calcular: () => T): T {
+    if (this.version !== this.indice.version || this.resultados.size > MAX_RESULTADOS) {
+      this.resultados.clear();
+      this.version = this.indice.version;
+    }
+    if (!this.resultados.has(clave)) this.resultados.set(clave, calcular());
+    return this.resultados.get(clave) as T;
+  }
 
-    const todo = [
-      ...alertas.map((a) => {
-        const inc = deAlertas.get(a.id) ?? null;
-        const derivada = derivadaA.get(`sos-${a.id}`);
-        const dato = { ...this.panico.formatoAlerta(a, inc), derivadaA: derivada?.nombre ?? null };
-        return {
-          clase: 'sos' as const, fecha: a.createdAt as string, categoria: 'emergencia', subtipo: SUBTIPO_SOS, origen: NOMBRE_VECINOS,
-          registro: registroDe(inc, a.estado), dato, aviso: aviso('sos', VECINOS, dato.jurisdiccion, derivada),
-        };
-      }),
-      ...reportes.map((r) => {
-        const inc = deReportes.get(r.id) ?? null;
-        const jurisdiccion = this.panico.jurisdiccionNombre(r.lat, r.lng);
-        const derivada = derivadaA.get(`reporte-${r.id}`);
-        const origen = deReporte(r);
-        return {
-          clase: 'reporte' as const, fecha: r.createdAt, categoria: r.categoria, subtipo: r.subtipo, origen: origen.nombre,
-          registro: registroDe(inc, r.estado),
-          dato: { ...r, jurisdiccion, incidenciaCecom: inc, derivadaA: derivada?.nombre ?? null }, aviso: aviso(r.categoria, origen.codigo, jurisdiccion, derivada),
-        };
-      }),
-    ];
-    return { filas: todo.filter((f) => alcanza(user.ambitos, f.aviso)), nombresArea: areas.map((a) => a.nombre) };
+  private origenDe({ clase, esPersonal, area }: Caso) {
+    if (clase === 'sos' || !esPersonal) return { codigo: VECINOS, nombre: NOMBRE_VECINOS };
+    return this.indice.areas.find((a) => a.nombre === area) ?? { codigo: OTRAS_AREAS, nombre: NOMBRE_OTRAS };
+  }
+
+  private derivadaA({ derivada }: Caso) {
+    return derivada ? this.indice.todasLasAreas.find((a) => a.id === derivada.areaId) ?? null : null;
+  }
+
+  /** Lo derivado cuenta donde se atiende ahora */
+  private grupoDe(c: Caso) {
+    return (this.derivadaA(c) ?? this.origenDe(c)).nombre;
+  }
+
+  private avisoDe(c: Caso): Aviso {
+    return {
+      categoria: c.clase === 'sos' ? 'sos' : c.categoria, origen: (this.derivadaA(c) ?? this.origenDe(c)).codigo,
+      lugar: c.lugar?.id ?? null, rolId: c.derivada?.rolId,
+    };
+  }
+
+  /** Todo lo que llegó y le toca a este usuario según su rol, primero lo más reciente. */
+  private visibles({ ambitos }: UsuarioSesion) {
+    return this.recordar(`v|${JSON.stringify(ambitos)}`, () => this.indice.todos().filter((c) => alcanza(ambitos, this.avisoDe(c))));
+  }
+
+  /** El caso como lo ve la pantalla */
+  fila(c: Caso, d: Detalle) {
+    const comun = { fecha: d.createdAt, origen: this.origenDe(c).nombre, registro: registroDe(c), aviso: this.avisoDe(c) };
+    const derivadaA = this.derivadaA(c)?.nombre ?? null;
+    if (c.clase === 'sos') {
+      return {
+        clase: 'sos' as const, ...comun, categoria: 'emergencia', subtipo: SUBTIPO_SOS,
+        dato: { ...this.panico.formatoAlerta(d as AlertaRemota, c.incidencia, c.lugar), derivadaA },
+      };
+    }
+    const r = d as Detalle<'reporte'>;
+    return {
+      clase: 'reporte' as const, ...comun, categoria: r.categoria, subtipo: r.subtipo,
+      dato: { ...r, jurisdiccion: c.lugar, incidenciaCecom: c.incidencia, derivadaA },
+    };
+  }
+
+  private async filas(casos: Caso[]) {
+    return (await this.indice.conDetalle(casos)).map(({ caso, detalle }) => this.fila(caso, detalle));
   }
 
   /** Un solo caso, si a este usuario le toca; si no, responde igual que si no existiera. */
   async exigirVisible(clase: Clase, id: number, user: UsuarioSesion): Promise<Fila> {
-    const buscar = async () => (await this.filas(user)).filas.find((f) => f.clase === clase && f.dato.id === id);
-    let fila = await buscar();
-    if (!fila) {
+    await this.indice.alDia();
+    if (!this.indice.buscar(clase, id)) {
       this.panico.olvidarLista(); // pudo llegar hace un instante
-      fila = await buscar();
+      await this.indice.alDia();
     }
+    const caso = this.indice.buscar(clase, id);
+    const [fila] = caso && alcanza(user.ambitos, this.avisoDe(caso)) ? await this.filas([caso]) : [];
     if (!fila) throw new NotFoundException('Ese caso no existe o le corresponde a otra área');
     return fila;
   }
@@ -122,52 +152,83 @@ export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
     return sinCodigo ? texto.slice(0, 300) : undefined;
   }
 
-  /** Alertas SOS de hoy y de la semana, para el panel general. */
-  async stats(user: UsuarioSesion) {
-    const dia = (f: string | Date) => new Date(f).toLocaleDateString('sv-SE', { timeZone: 'America/Lima' });
-    const desde = dia(new Date(Date.now() - 6 * 24 * 60 * 60_000));
-    const alertas = (await this.filas(user)).filas.filter((f) => f.clase === 'sos').sort((a, b) => b.fecha.localeCompare(a.fecha));
+  /** Resumen de Validación general para el panel: por categoría, por quién lo atiende y por zona. */
+  async stats(user: UsuarioSesion, desde?: string, hasta?: string) {
+    await this.indice.alDia();
+    const { areas } = this.indice;
+    const todo = this.visibles(user);
+    const enPeriodo = todo.filter(entre(desde, hasta));
+
+    const vacio = () => ({ total: 0, derivados: 0, por_validar: 0, con_codigo: 0, sin_codigo: 0, descartado: 0 });
+    // Las áreas salen de la base: una subgerencia nueva aparece sola
+    const leToca = (codigo: string) => user.ambitos.some((a) => !a.origenes.length || a.origenes.includes(codigo));
+    const grupos = new Map([{ codigo: VECINOS, nombre: NOMBRE_VECINOS }, ...areas].filter((a) => leToca(a.codigo)).map((a) => [a.nombre, vacio()]));
+    const categorias = { emergencia: 0, incidente: 0, otros: 0 };
+    const zonas = new Map<string, number>();
+    let sos = 0;
+    for (const c of enPeriodo) {
+      const nombre = this.grupoDe(c);
+      const g = grupos.get(nombre) ?? vacio();
+      g.total++;
+      g[registroDe(c)]++;
+      if (this.derivadaA(c)) g.derivados++;
+      grupos.set(nombre, g);
+      if (c.clase === 'sos') sos++;
+      categorias[c.categoria as keyof typeof categorias]++;
+      if (c.lugar) zonas.set(c.lugar.nombre, (zonas.get(c.lugar.nombre) ?? 0) + 1);
+    }
     return {
-      hoy: alertas.filter((f) => dia(f.fecha) === dia(new Date())).length,
-      semana: alertas.filter((f) => dia(f.fecha) >= desde).length,
-      ultimas: alertas.slice(0, 5).map((f) => ({ ...f.dato, situacion: { descripcion: (f.dato as { estadoApp: string }).estadoApp } })),
+      total: enPeriodo.length,
+      // Lo que falta validar no depende del periodo: lo antiguo también espera
+      porValidar: this.indice.sinCerrar().filter((c) => !c.incidencia && alcanza(user.ambitos, this.avisoDe(c))).length,
+      sos,
+      categorias,
+      grupos: [...grupos].map(([nombre, g]) => ({ nombre, ...g })),
+      zonas: [...zonas].map(([nombre, total]) => ({ nombre, total })).sort((a, b) => b.total - a.total).slice(0, 6),
     };
   }
 
-  async listar(q: HistorialAppDto, user: UsuarioSesion) {
-    const { filas: todo, nombresArea } = await this.filas(user, q.fecha);
+  async listar({ page, limit, ...q }: HistorialAppDto, user: UsuarioSesion) {
+    await this.indice.alDia();
+    const { elegidos, ...cuentas } = this.recordar(`l|${JSON.stringify([user.ambitos, q])}`, () => this.contar(q, user));
+    return {
+      data: await this.filas(elegidos.slice((page - 1) * limit, page * limit)),
+      total: elegidos.length,
+      page,
+      limit,
+      totalPages: Math.ceil(elegidos.length / limit),
+      ...cuentas,
+    };
+  }
 
+  private contar(q: Omit<HistorialAppDto, 'page' | 'limit'>, user: UsuarioSesion) {
+    const enPeriodo = entre(q.fecha ?? q.desde, q.fecha ?? q.hasta);
     const subtipo = q.subtipo && clave(q.subtipo);
-    const enTipo = (f: (typeof todo)[number]) =>
-      (!q.categoria || f.categoria === q.categoria) && (!subtipo || clave(f.subtipo) === subtipo);
-    const enRegistro = (f: (typeof todo)[number]) => !q.registro || f.registro === q.registro;
-    // Lo derivado cuenta donde se atiende ahora
-    const grupo = (f: (typeof todo)[number]) => f.dato.derivadaA ?? f.origen;
-    const enOrigen = (f: (typeof todo)[number]) => !q.origen || grupo(f) === q.origen;
+    const subtipoDe = (c: Caso) => (c.clase === 'sos' ? SUBTIPO_SOS : c.subtipo);
 
     // Cada grupo de conteos ignora su propio filtro, para ver cuánto hay en las demás opciones
     const conteos = new Map<string, { categoria: string; subtipo: string; total: number }>();
     const porRegistro: Record<Registro, number> = { por_validar: 0, con_codigo: 0, sin_codigo: 0, descartado: 0 };
-    const porOrigen = new Map([NOMBRE_VECINOS, ...nombresArea].map((o) => [o, 0]));
-    for (const f of todo) {
-      if (enTipo(f) && enRegistro(f)) porOrigen.set(grupo(f), (porOrigen.get(grupo(f)) ?? 0) + 1);
-      if (!enOrigen(f)) continue;
-      if (enTipo(f)) porRegistro[f.registro]++;
-      if (!enRegistro(f)) continue;
-      const k = `${f.categoria}|${clave(f.subtipo)}`;
-      const c = conteos.get(k) ?? { categoria: f.categoria, subtipo: f.subtipo, total: 0 };
-      c.total++;
-      if (f.subtipo > c.subtipo) c.subtipo = f.subtipo; // el mismo texto siempre, venga primero uno u otro
-      conteos.set(k, c);
+    const porOrigen = new Map([NOMBRE_VECINOS, ...this.indice.areas.map((a) => a.nombre)].map((o) => [o, 0]));
+    const elegidos: Caso[] = [];
+    for (const c of this.visibles(user)) {
+      if (!enPeriodo(c) || (q.zona && c.lugar?.nombre !== q.zona) || (q.derivados && !this.derivadaA(c))) continue;
+      const [registro, grupo, texto] = [registroDe(c), this.grupoDe(c), subtipoDe(c)];
+      const enTipo = (!q.categoria || c.categoria === q.categoria) && (!subtipo || claveDe(texto) === subtipo);
+      const enRegistro = !q.registro || registro === q.registro;
+      if (enTipo && enRegistro) porOrigen.set(grupo, (porOrigen.get(grupo) ?? 0) + 1);
+      if (q.origen && grupo !== q.origen) continue;
+      if (enTipo) porRegistro[registro]++;
+      if (!enRegistro) continue;
+      if (enTipo) elegidos.push(c);
+      const k = `${c.categoria}|${claveDe(texto)}`;
+      let n = conteos.get(k);
+      if (!n) conteos.set(k, (n = { categoria: c.categoria, subtipo: texto, total: 0 }));
+      n.total++;
+      if (texto > n.subtipo) n.subtipo = texto; // el mismo texto siempre, venga primero uno u otro
     }
-
-    const filas = todo.filter((f) => enTipo(f) && enRegistro(f) && enOrigen(f)).sort((a, b) => b.fecha.localeCompare(a.fecha));
     return {
-      data: filas.slice((q.page - 1) * q.limit, q.page * q.limit),
-      total: filas.length,
-      page: q.page,
-      limit: q.limit,
-      totalPages: Math.ceil(filas.length / q.limit),
+      elegidos,
       conteos: [...conteos.values()],
       porRegistro,
       porOrigen: [...porOrigen].map(([origen, total]) => ({ origen, total })),
@@ -179,25 +240,23 @@ export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
    * Esta revisión lo corrige sola; mientras tanto el historial ya muestra el código.
    */
   async conciliar() {
-    const [alertas, reportes, deAlertas, deReportes] = await Promise.all([
-      this.panico.traerTodo<any>('alerts'),
-      this.panico.traerTodo<ReporteRemoto>('reportes'),
-      this.panico.codigosDeAlertas(),
-      this.reportes.codigosDeReportes(),
-    ]);
-    for (const a of alertas) {
-      if (!deAlertas.has(a.id) || !ABIERTOS.includes(a.estado)) continue;
-      await this.panico.cerrarAlerta(a.id)
-        .then(() => this.logger.log(`Alerta #${a.id} cerrada: ya tenía la incidencia ${deAlertas.get(a.id)!.codigoIncidencia}`))
-        .catch((e) => this.logger.warn(`Alerta #${a.id}: sigue sin cerrarse en la app: ${e.message}`));
-      this.panico.olvidarLista();
-    }
-    for (const r of reportes) {
-      const codigo = deReportes.get(r.id)?.codigoIncidencia;
-      if (!codigo || r.codigoIncidencia === codigo) continue;
-      await this.reportes.cambiarEstado(r.id, r.estado === 'RECIBIDO' ? 'EN_ATENCION' : r.estado, r.operadorRef ?? undefined, codigo)
-        .then(() => this.logger.log(`Reporte #${r.id}: la app recibió su código ${codigo}`))
-        .catch((e) => this.logger.warn(`Reporte #${r.id}: la app sigue sin su código: ${e.message}`));
+    await this.indice.repasar();
+    for (const c of this.indice.todos()) {
+      if (!c.incidencia) continue;
+      const codigo = c.incidencia.codigoIncidencia;
+      if (c.clase === 'sos') {
+        if (!ABIERTOS.includes(c.estado)) continue;
+        await this.panico.cerrarAlerta(c.id)
+          .then(() => this.logger.log(`Alerta #${c.id} cerrada: ya tenía la incidencia ${codigo}`))
+          .catch((e) => this.logger.warn(`Alerta #${c.id}: sigue sin cerrarse en la app: ${e.message}`));
+        this.panico.olvidarLista();
+        continue;
+      }
+      const estado = c.estado as EstadoReporte;
+      if (!codigo || (c.codigoApp === codigo && conCodigo(estado) === estado)) continue;
+      await this.reportes.cambiarEstado(c.id, conCodigo(estado), c.operadorRef ?? undefined, codigo)
+        .then(() => this.logger.log(`Reporte #${c.id}: la app recibió su código ${codigo}`))
+        .catch((e) => this.logger.warn(`Reporte #${c.id}: la app sigue sin su código: ${e.message}`));
     }
   }
 }

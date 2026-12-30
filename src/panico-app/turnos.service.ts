@@ -3,6 +3,7 @@ import type { UsuarioSesion } from '../auth/alcance';
 import { ACCIONES_VALIDACION, alcanza, type Aviso } from '../auth/ambito';
 import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { HistorialAppService, type Clase, type Fila } from './historial-app.service';
+import { claveCaso as claveDe, IndiceCasosService } from './indice-casos.service';
 import { PanicoAppService } from './panico-app.service';
 import { ReportesAppService } from './reportes-app.service';
 
@@ -30,12 +31,9 @@ const RESCATE_MS = Number(process.env.TURNO_RESCATE_MS ?? 60_000);
 const RESCATE_MAX_MS = 24 * 60 * 60_000;
 const EN_CURSO = ['ATENDIENDO', 'EN_ATENCION'];
 
-type Remoto = { id: number; estado: string; createdAt: string; operadorRef?: string | null };
-
 const situacion = ({ dato }: Fila) => ({ estado: 'estadoApp' in dato ? dato.estadoApp : dato.estado, operador: dato.operadorRef });
 const supervisa = (user: UsuarioSesion) => user.roles.includes('admin') || user.modulos.includes('usuarios');
 const actua = (user: UsuarioSesion) => ACCIONES_VALIDACION.some((a) => user.acciones.includes(a));
-const claveDe = (clase: Clase, id: number) => `${clase}-${id}`;
 
 /**
  * Cada caso lo trabaja una sola persona a la vez. Vive en memoria: si el servidor se reinicia,
@@ -50,6 +48,7 @@ export class TurnosService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly historial: HistorialAppService,
+    private readonly indice: IndiceCasosService,
     private readonly panico: PanicoAppService,
     private readonly reportes: ReportesAppService,
     private readonly gateway: IncidenciasGateway,
@@ -231,11 +230,9 @@ export class TurnosService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async devolver(clase: Clase, id: number, por: string) {
-    const [lista, conCodigo] = clase === 'sos'
-      ? await Promise.all([this.panico.traerTodo<Remoto>('alerts'), this.panico.codigosDeAlertas()])
-      : await Promise.all([this.panico.traerTodo<Remoto>('reportes'), this.reportes.codigosDeReportes()]);
-    const caso = lista.find((x) => x.id === id);
-    if (!caso || !EN_CURSO.includes(caso.estado) || conCodigo.has(id)) return;
+    await this.indice.alDia();
+    const caso = this.indice.buscar(clase, id);
+    if (!caso || !EN_CURSO.includes(caso.estado) || caso.incidencia) return;
     if (clase === 'sos') await this.panico.cambiarEstadoAlerta(id, 'RECIBIDA', por, por);
     else await this.reportes.cambiarEstado(id, 'RECIBIDO', por);
   }
@@ -245,12 +242,12 @@ export class TurnosService implements OnModuleInit, OnModuleDestroy {
    * pudo guardar al soltarlos: vuelven a pendiente en vez de quedar olvidados.
    */
   private async rescatar() {
-    const [alertas, reportes] = await Promise.all([this.panico.traerTodo<Remoto>('alerts'), this.panico.traerTodo<Remoto>('reportes')]);
-    const todos = [...alertas.map((x) => ({ clase: 'sos' as const, x })), ...reportes.map((x) => ({ clase: 'reporte' as const, x }))];
-    for (const { clase, x } of todos) {
+    await this.indice.alDia();
+    for (const x of this.indice.sinCerrar()) {
+      const { clase } = x;
       const clave = claveDe(clase, x.id);
-      const reciente = Date.now() - new Date(x.createdAt).getTime() < RESCATE_MAX_MS;
-      if (!reciente || !EN_CURSO.includes(x.estado) || this.turnos.has(clave) || this.guardando.has(clave)) continue;
+      const reciente = Date.now() - x.fecha < RESCATE_MAX_MS;
+      if (!reciente || !EN_CURSO.includes(x.estado) || x.incidencia || this.turnos.has(clave) || this.guardando.has(clave)) continue;
       const por = x.operadorRef ?? 'sistema';
       await this.guardar(clave, { id: 0, username: por }, () => this.devolver(clase, x.id, por));
     }

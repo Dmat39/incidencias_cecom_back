@@ -114,6 +114,7 @@ export class DerivacionesService {
       // Con código, su incidencia también cambia de área en Registro general
       ...(incidencia ? [this.prisma.incidencia.update({ where: { id: incidencia.id }, data: { areaId: area.id } })] : []),
     ]);
+    this.panico.olvidarLista();
     // Para el rol que lo recibe es un caso nuevo: si siguiera "en atención", su alarma se apagaría sola
     if (fila.registro === 'por_validar') {
       await (clase === 'sos'

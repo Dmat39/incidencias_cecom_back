@@ -24,7 +24,16 @@ export type EstadoReporte = (typeof ESTADOS_REPORTE)[number];
 export const REGISTROS = ['por_validar', 'con_codigo', 'sin_codigo', 'descartado'] as const;
 export type Registro = (typeof REGISTROS)[number];
 
-export class HistorialAppDto {
+/** Días en hora de Lima, AAAA-MM-DD */
+export class PeriodoDto {
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  desde?: string;
+
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  hasta?: string;
+}
+
+export class HistorialAppDto extends PeriodoDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1)
   page: number = 1;
 
@@ -46,6 +55,14 @@ export class HistorialAppDto {
   /** Vecinos, un área municipal u Otras áreas */
   @IsOptional() @IsString()
   origen?: string;
+
+  /** Jurisdicción donde ocurrió */
+  @IsOptional() @IsString()
+  zona?: string;
+
+  /** Solo los que llegaron derivados de otra área */
+  @IsOptional() @IsIn(['1'])
+  derivados?: string;
 }
 
 export class CambiarEstadoReporteDto {
@@ -59,7 +76,7 @@ export class CambiarEstadoReporteDto {
 
 /** Lo que decide el validador; lo que eligió el vecino queda en la descripción. */
 export class ValidarReporteDto {
-  /** Tipo y subtipo: obligatorios solo si el área de destino los usa (Serenazgo) */
+  /** Tipo y subtipo: obligatorios si el área de destino clasifica */
   @IsOptional() @IsInt()
   tipoCasoId?: number;
 
@@ -71,6 +88,18 @@ export class ValidarReporteDto {
   /** Sin valor: el área a la que se derivó, la del trabajador que reporta o, si es vecino, la del validador */
   @IsOptional() @IsInt()
   areaId?: number;
+
+  /** Solo Serenazgo elige (Policía, Bomberos); las demás áreas registran con la suya */
+  @IsOptional() @IsInt()
+  unidadId?: number;
+
+  /** La que confirmó el validador; sin valor, la que envió la app */
+  @IsOptional() @IsString() @MaxLength(300)
+  direccion?: string;
+
+  /** Texto corregido por el validador; el que envió la app no se modifica */
+  @IsOptional() @IsString() @MaxLength(2000)
+  descripcion?: string;
 }
 
 /** Reportes que llegan de la app de vecinos y de la app del trabajador municipal. */

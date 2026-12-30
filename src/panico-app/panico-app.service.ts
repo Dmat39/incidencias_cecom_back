@@ -2,21 +2,24 @@ import { ForbiddenException, Injectable, Logger, OnModuleInit, InternalServerErr
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import axios from 'axios';
-import { point, booleanPointInPolygon, polygon, multiPolygon } from '@turf/turf';
+import { bbox, booleanPointInPolygon, multiPolygon, point, polygon } from '@turf/turf';
+import type { Feature, MultiPolygon, Polygon } from 'geojson';
 import { PrismaService } from '../prisma/prisma.service';
 import { areaPropia, type UsuarioSesion } from '../auth/alcance';
 import { VECINOS, type Lugar } from '../auth/ambito';
+import type { ListarUsuariosAppDto } from './dto/listar-usuarios-app.dto';
 import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { IncidenciasService } from '../incidencias/incidencias.service';
 import { CreateIncidenciaDto } from '../incidencias/dto/create-incidencia.dto';
+import { TIPOS_COMUNES } from '../catalogos/catalogos.service';
 import { GestionateService } from '../gestionate/gestionate.service';
 import { ESTADO_ACTIVO } from '../gestionate/personal';
+import type { AlertaRemota } from './indice-casos.service';
 
 /** Si la app ya dice dónde fue, no hay que preguntárselo: la alarma sale al instante */
 export interface Punto { lat?: number; lng?: number }
 
-const TAMANO_PAGINA = 1000;
-const LISTA_VIGENTE_MS = 5000;
+interface Zona { nombre: string; borde: Feature<Polygon | MultiPolygon>; caja: number[] }
 
 @Injectable()
 export class PanicoAppService implements OnModuleInit {
@@ -25,12 +28,13 @@ export class PanicoAppService implements OnModuleInit {
   private readonly MEDIO_ID            = Number(process.env.PANICO_MEDIO_ID             ?? 9); // 9 = Botón de Pánico
   private readonly JURISDICCION_DEFAULT = Number(process.env.PANICO_JURISDICCION_DEFAULT_ID ?? 8);
 
-  private geojsonFeatures: any[] = [];
+  private zonas: Zona[] = [];
   private jurisdiccionesDb: { id: number; nombre: string | null }[] = [];
   /** Casos de los que ya se avisó a las pantallas: sos-12, reporte-34 */
   readonly avisados = new Set<string>();
-  private readonly listas = new Map<string, { hasta: number; datos: Promise<any[]> }>();
-  private readonly lugares = new Map<string, { id: number; nombre: string } | null>();
+  /** Sube con cada cambio en los casos y en las cuentas de la app: lo que se guardó de antes ya no vale */
+  cambios = 0;
+  cuentas = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -44,8 +48,16 @@ export class PanicoAppService implements OnModuleInit {
     try {
       const geojsonPath = join(process.cwd(), 'data', 'juridiccion.geojson');
       const raw = JSON.parse(readFileSync(geojsonPath, 'utf-8'));
-      this.geojsonFeatures = raw?.features ?? [];
-      this.logger.log(`GeoJSON cargado: ${this.geojsonFeatures.length} jurisdicciones`);
+      for (const { geometry, properties } of raw?.features ?? []) {
+        if (!geometry?.coordinates) continue;
+        try {
+          const borde = geometry.type === 'MultiPolygon' ? multiPolygon(geometry.coordinates) : polygon(geometry.coordinates);
+          this.zonas.push({ nombre: (properties?.name ?? '').toLowerCase().trim(), borde, caja: bbox(borde) });
+        } catch {
+          this.logger.warn(`Polígono inválido en juridiccion.geojson: ${properties?.name}`);
+        }
+      }
+      this.logger.log(`GeoJSON cargado: ${this.zonas.length} jurisdicciones`);
     } catch (e) {
       this.logger.warn(`No se pudo cargar juridiccion.geojson: ${e.message}`);
     }
@@ -63,40 +75,16 @@ export class PanicoAppService implements OnModuleInit {
 
   /** Detecta qué jurisdiccion contiene el punto (lat, lng) usando el GeoJSON. */
   detectarJurisdiccionId(lat: number, lng: number): number {
-    if (!this.geojsonFeatures.length || !this.jurisdiccionesDb.length) {
-      return this.JURISDICCION_DEFAULT;
-    }
-
     const pt = point([lng, lat]); // GeoJSON es [lng, lat]
-
-    for (const feat of this.geojsonFeatures) {
-      const geom = feat?.geometry;
-      if (!geom?.coordinates) continue;
-
-      try {
-        const dentro =
-          geom.type === 'MultiPolygon'
-            ? booleanPointInPolygon(pt, multiPolygon(geom.coordinates))
-            : booleanPointInPolygon(pt, polygon(geom.coordinates));
-
-        if (dentro) {
-          const nombreGeo = (feat.properties?.name ?? '').toLowerCase().trim();
-          // Buscar en DB por coincidencia de nombre (contiene o es igual)
-          const match = this.jurisdiccionesDb.find((j) => {
-            const nombreDb = (j.nombre ?? '').toLowerCase().trim();
-            return nombreDb === nombreGeo || nombreDb.includes(nombreGeo) || nombreGeo.includes(nombreDb);
-          });
-          if (match) {
-            this.logger.log(`Jurisdicción detectada: ${match.nombre} (id: ${match.id})`);
-            return match.id;
-          }
-        }
-      } catch {
-        // Polígono inválido, continuar
-      }
+    for (const { nombre, borde, caja: [oeste, sur, este, norte] } of this.zonas) {
+      if (lng < oeste || lng > este || lat < sur || lat > norte || !booleanPointInPolygon(pt, borde)) continue;
+      // Buscar en DB por coincidencia de nombre (contiene o es igual)
+      const match = this.jurisdiccionesDb.find((j) => {
+        const nombreDb = (j.nombre ?? '').toLowerCase().trim();
+        return nombreDb.includes(nombre) || nombre.includes(nombreDb);
+      });
+      if (match) return match.id;
     }
-
-    this.logger.log(`Coordenadas fuera de todas las jurisdicciones → default (${this.JURISDICCION_DEFAULT})`);
     return this.JURISDICCION_DEFAULT;
   }
 
@@ -156,61 +144,32 @@ export class PanicoAppService implements OnModuleInit {
     return incidencia;
   }
 
-  /** Solo cierra la alerta en la app; no cambia la situación de la incidencia, que recién empieza. */
+  /** Solo cierra la alerta en la app; no cambia la situación de la incidencia. */
   async cerrarAlerta(id: number, operadorRef?: string) {
     const { url, headers } = this.getPanicoBackendConfig();
     await axios.patch(`${url}/api/alerts/${id}/estado`, { estado: 'FINALIZADA', operadorRef }, { headers, timeout: 8000 });
   }
 
-  /**
-   * Todas las alertas o reportes de la app. Se guardan unos segundos porque varias
-   * pantallas abiertas piden lo mismo; cualquier cambio de estado los descarta.
-   */
-  traerTodo<T>(ruta: 'alerts' | 'reportes', fecha?: string): Promise<T[]> {
-    const clave = `${ruta}|${fecha ?? ''}`;
-    const guardada = this.listas.get(clave);
-    if (guardada && guardada.hasta > Date.now()) return guardada.datos;
-    const datos = this.recorrerPaginas(ruta, fecha);
-    this.listas.set(clave, { hasta: Date.now() + LISTA_VIGENTE_MS, datos });
-    datos.catch(() => { if (this.listas.get(clave)?.datos === datos) this.listas.delete(clave); });
-    return datos;
-  }
-
   olvidarLista() {
-    this.listas.clear();
+    this.cambios++;
   }
 
-  private async recorrerPaginas(ruta: string, fecha?: string): Promise<any[]> {
-    const { url, headers } = this.getPanicoBackendConfig();
-    const filas = new Map<number, any>(); // por id: si llega algo nuevo entre páginas, las filas se corren
-    try {
-      for (let page = 1, paginas = 1; page <= paginas; page++) {
-        const { data } = await axios.get(`${url}/api/${ruta}`, { headers, params: { page, limit: TAMANO_PAGINA, fecha }, timeout: 8000 });
-        for (const f of data?.data ?? []) filas.set(f.id, f);
-        paginas = data?.totalPages ?? 1;
-      }
-    } catch (err) {
-      this.rethrowAxiosError(err);
-    }
-    return [...filas.values()];
-  }
-
-  /** Incidencia de cada alerta SOS que ya la tiene */
-  async codigosDeAlertas() {
-    const filas = await this.prisma.incidencia.findMany({
-      where: { alertaAppId: { not: null } },
-      select: { id: true, codigoIncidencia: true, alertaAppId: true },
-    });
-    return new Map(filas.map((i) => [i.alertaAppId!, { id: i.id, codigoIncidencia: i.codigoIncidencia ?? '' }]));
+  /** Cambió el estado de una cuenta: también lo muestran sus casos */
+  private cuentaCambiada() {
+    this.cuentas++;
+    this.olvidarLista();
   }
 
   /** Alerta de la app con los nombres que usa el frontend */
-  formatoAlerta(a: any, incidenciaCecom: { id: number; codigoIncidencia: string } | null) {
+  formatoAlerta(
+    a: AlertaRemota, incidenciaCecom: { id: number; codigoIncidencia: string } | null, jurisdiccion: { id: number; nombre: string } | null,
+  ) {
     return {
       id:                a.id,
       nombreReportante:  `${a.user?.nombres ?? ''} ${a.user?.apellidos ?? ''}`.trim() || null,
       telefonoReportante: a.user?.telefono ?? null,
       dniReportante:     a.user?.dni ?? null,
+      estadoReportante:  a.user?.estado ?? null,
       latitud:           a.lat ?? null,
       longitud:          a.lng ?? null,
       direccion:         a.direccionAprox ?? null,
@@ -219,7 +178,7 @@ export class PanicoAppService implements OnModuleInit {
       operadorRef:       a.operadorRef ?? null,
       motivoCierre:      a.motivoCierre ?? null,
       situacion:         null,
-      jurisdiccion:      this.jurisdiccionNombre(a.lat, a.lng),
+      jurisdiccion,
       incidenciaCecom,
     };
   }
@@ -227,15 +186,10 @@ export class PanicoAppService implements OnModuleInit {
   /** Devuelve nombre de jurisdicción a partir de coordenadas (sin lanzar error) */
   jurisdiccionNombre(lat: number, lng: number): { id: number; nombre: string } | null {
     if (!lat || !lng) return null;
-    const clave = `${lat},${lng}`; // un punto no cambia de zona: se calcula una sola vez
-    const conocido = this.lugares.get(clave);
-    if (conocido !== undefined) return conocido;
     try {
       const id = this.detectarJurisdiccionId(lat, lng);
       const jur = this.jurisdiccionesDb.find((j) => j.id === id);
-      const lugar = jur ? { id: jur.id, nombre: jur.nombre ?? '' } : null;
-      this.lugares.set(clave, lugar);
-      return lugar;
+      return jur ? { id: jur.id, nombre: jur.nombre ?? '' } : null;
     } catch {
       return null;
     }
@@ -310,7 +264,7 @@ export class PanicoAppService implements OnModuleInit {
     const keywords: Record<string, string[]> = {
       ATENDIENDO: ['atendiend', 'proceso', 'curso'],
       FINALIZADA: ['atendid', 'finaliz', 'resolv'],
-      FALSA:      ['falsa', 'descart', 'cerrad'],
+      FALSA:      ['falsa', 'descart', 'cancel'],
       RECIBIDA:   ['recibid', 'pendiente', 'nuevo'],
     };
     const kws = keywords[estadoPanico] ?? [];
@@ -348,6 +302,7 @@ export class PanicoAppService implements OnModuleInit {
         { tipo, motivo, operadorRef },
         { headers, timeout: 8000 },
       );
+      this.cuentaCambiada();
 
       // Cerrar las incidencias CECOM de este vecino (sin bloquear la respuesta)
       this.cerrarIncidenciasCecomPorDni(dni).catch((e) =>
@@ -379,7 +334,7 @@ export class PanicoAppService implements OnModuleInit {
     });
     const terminal = situaciones.find((s) => {
       const d = (s.descripcion ?? '').toLowerCase();
-      return d.includes('atendid') || d.includes('finaliz') || d.includes('cerrad');
+      return d.includes('atendid') || d.includes('finaliz');
     });
 
     for (const inc of incidencias) {
@@ -407,6 +362,7 @@ export class PanicoAppService implements OnModuleInit {
         {},
         { headers, timeout: 8000 },
       );
+      this.cuentaCambiada();
       return data;
     } catch (err) {
       this.rethrowAxiosError(err);
@@ -435,7 +391,7 @@ export class PanicoAppService implements OnModuleInit {
 
   async catalogoApp() {
     const tipos = await this.prisma.tipoCaso.findMany({
-      where: { habilitado: true, subTipoCasos: { some: { habilitado: true } } },
+      where: { habilitado: true, subTipoCasos: { some: { habilitado: true } }, ...TIPOS_COMUNES },
       orderBy: { descripcion: 'asc' },
       select: { descripcion: true, subTipoCasos: { where: { habilitado: true }, orderBy: { descripcion: 'asc' }, select: { descripcion: true } } },
     });
@@ -524,10 +480,10 @@ export class PanicoAppService implements OnModuleInit {
     }
   }
 
-  async listarUsuariosApp() {
+  async listarUsuariosApp(params: ListarUsuariosAppDto) {
     const { url, headers } = this.getPanicoBackendConfig();
     try {
-      const { data } = await axios.get(`${url}/api/users`, { headers, timeout: 8000 });
+      const { data } = await axios.get(`${url}/api/users`, { headers, params, timeout: 8000 });
       return data;
     } catch (err) {
       this.rethrowAxiosError(err);

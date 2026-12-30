@@ -7,6 +7,7 @@ import { CasosController } from './casos.controller';
 import { DerivacionesService } from './derivaciones.service';
 import { ReportesAppController } from './reportes-app.controller';
 import { ReportesAppService } from './reportes-app.service';
+import { IndiceCasosService } from './indice-casos.service';
 import { HistorialAppService } from './historial-app.service';
 import { TurnosService } from './turnos.service';
 import { VigiaService } from './vigia.service';
@@ -17,6 +18,6 @@ import { IncidenciasModule } from '../incidencias/incidencias.module';
 @Module({
   imports: [IncidenciasModule, GestionateModule, CorreoModule],
   controllers: [CorreosPersonalController, PanicoAppController, ReportesAppController, CasosController],
-  providers: [PanicoAppService, CorreosPersonalService, ReportesAppService, HistorialAppService, TurnosService, DerivacionesService, VigiaService],
+  providers: [PanicoAppService, CorreosPersonalService, ReportesAppService, IndiceCasosService, HistorialAppService, TurnosService, DerivacionesService, VigiaService],
 })
 export class PanicoAppModule {}

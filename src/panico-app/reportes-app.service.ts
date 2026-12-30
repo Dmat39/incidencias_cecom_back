@@ -8,6 +8,7 @@ import type { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { PrismaService } from '../prisma/prisma.service';
 import { OTRAS_AREAS, VECINOS } from '../auth/ambito';
+import type { AccionAuditoria } from '../auditoria/auditoria.service';
 import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { IncidenciasService } from '../incidencias/incidencias.service';
 import { PanicoAppService, type Punto } from './panico-app.service';
@@ -32,9 +33,15 @@ export interface ReporteRemoto {
   esPersonal: boolean;
   /** Área del trabajador al reportar */
   area?: string | null;
-  user: { id: number; nombres: string; apellidos: string; dni: string; telefono: string };
+  user: { id: number; nombres: string; apellidos: string; dni: string; telefono: string; estado?: string };
   archivos: { id: number; tipo: 'FOTO' | 'VIDEO' | 'AUDIO'; mime: string; tamano: number }[];
 }
+
+/** Vacía o solo coordenadas ("GPS: -12.0, -76.9"): en Registro general no dice dónde fue */
+const sinDireccion = (d?: string | null) => !d?.trim() || /^(gps:?\s*)?-?\d+[.,]\d+\s*,/i.test(d.trim());
+
+/** Generar el código es haber atendido el caso; lo que ya estaba cerrado no cambia */
+export const conCodigo = (estado: EstadoReporte): EstadoReporte => (['RECIBIDO', 'EN_ATENCION'].includes(estado) ? 'ATENDIDO' : estado);
 
 @Injectable()
 export class ReportesAppService {
@@ -86,7 +93,7 @@ export class ReportesAppService {
       );
       this.panico.olvidarLista();
       this.gateway.emitReporteAppActualizado({ reporteId: id, estado });
-      return (await this.conIncidencia([data]))[0];
+      return await this.conIncidencia(data);
     } catch (err) {
       this.panico.rethrowAxiosError(err);
     }
@@ -112,16 +119,31 @@ export class ReportesAppService {
     });
     // Si el validador no elige: a donde se derivó, el área del trabajador o la suya
     const areaId = dto.areaId ?? derivada?.areaId ?? personal?.areaId ?? usuario.areaId;
-    const [area, subTipo, severidad, pendiente] = await Promise.all([
-      this.prisma.area.findFirst({ where: { id: areaId, habilitado: true }, select: { nombre: true, usaTipos: true } }),
+    const direccion = (dto.direccion ?? reporte.direccionAprox)?.trim();
+    if (sinDireccion(direccion)) {
+      // La pantalla actual siempre manda la dirección: si no viene, quedó abierta desde antes de actualizar
+      throw new BadRequestException(dto.direccion === undefined
+        ? 'Esta pantalla quedó abierta de una versión anterior. Recarga la página (F5) y vuelve a generar el código'
+        : 'Escribe la dirección: el reporte solo trae la ubicación del GPS');
+    }
+    const original = reporte.descripcion?.trim() ?? '';
+    const texto = dto.descripcion?.trim() ?? original;
+    if (original && !texto) throw new BadRequestException('La descripción no puede quedar vacía');
+    const [area, unidadElegida, subTipo, severidad] = await Promise.all([
+      this.prisma.area.findFirst({ where: { id: areaId, habilitado: true }, select: { codigo: true, nombre: true, usaTipos: true, unidadId: true } }),
+      // Una unidad que es de otra área se registra derivando el caso a esa área
+      dto.unidadId ? this.prisma.unidad.findFirst({
+        where: { id: dto.unidadId, habilitado: true, areas: { none: { id: { not: areaId } } } }, select: { id: true },
+      }) : null,
       dto.subTipoCasoId && dto.tipoCasoId ? this.prisma.subTipoCaso.findFirst({
         where: { id: dto.subTipoCasoId, tipoCasoId: dto.tipoCasoId, habilitado: true },
-        select: { id: true, tipoCasoId: true, tipoCaso: { select: { unidadId: true } } },
+        select: { id: true, tipoCasoId: true },
       }) : null,
       this.prisma.severidad.findFirst({ where: { id: dto.severidadId }, select: { id: true } }),
-      this.prisma.estadoIncidencia.findFirst({ where: { descripcion: { equals: 'PENDIENTE', mode: 'insensitive' } }, select: { id: true } }),
     ]);
     if (!area) throw new BadRequestException('El área no existe o está deshabilitada');
+    const unidadId = area.codigo === 'SERENAZGO' && dto.unidadId ? unidadElegida?.id : area.unidadId;
+    if (!unidadId) throw new BadRequestException('La unidad no corresponde al área que la atiende');
     if (area.usaTipos && !subTipo) throw new BadRequestException('El subtipo no corresponde al tipo elegido o está deshabilitado');
     if (!severidad) throw new BadRequestException('La severidad no existe');
 
@@ -131,21 +153,20 @@ export class ReportesAppService {
     try {
       incidencia = await this.incidencias.registrar({
         reporteAppId: id,
-        unidadId: area.usaTipos ? subTipo!.tipoCaso?.unidadId ?? Number(process.env.PANICO_UNIDAD_ID ?? 1) : undefined,
+        unidadId,
         tipoCasoId: area.usaTipos ? subTipo!.tipoCasoId : undefined,
         subTipoCasoId: area.usaTipos ? subTipo!.id : undefined,
         tipoReportanteId,
         nombreReportante: `${user.nombres} ${user.apellidos}`,
         telefonoReportante: user.telefono,
-        direccion: reporte.direccionAprox ?? `GPS: ${reporte.lat}, ${reporte.lng}`,
+        direccion,
         latitud: reporte.lat,
         longitud: reporte.lng,
         descripcion:
           `📱 REPORTE DE ${reporte.esPersonal ? `${(reporte.area ?? 'personal municipal').toUpperCase()} — App del trabajador` : 'VECINO — App Alerta SJL'}\n` +
-          `${reporte.descripcion || '(sin descripción)'}\n\n` +
+          `${texto || '(sin descripción)'}\n\n` +
           `${/^por definir$/i.test(reporte.subtipo) ? '' : `Reportado como: ${reporte.subtipo}\n`}DNI: ${user.dni}\n${personal ? `Cargo: ${personal.cargo}\n` : ''}ID Reporte App: #${id}\n`,
         severidadId: dto.severidadId,
-        situacionId: pendiente?.id,
         jurisdiccionId: this.panico.detectarJurisdiccionId(reporte.lat, reporte.lng),
         medioId,
         operadorId: Number(process.env.PANICO_OPERADOR_ID ?? 25),
@@ -156,12 +177,22 @@ export class ReportesAppService {
         evidencias: {
           create: evidencias.guardadas.map((e) => ({ ...e, usuarioId: usuario.id, fechaHoraRegistro: new Date() })),
         },
+      }, texto === original ? undefined : {
+        modulo: 'Validación general',
+        accion: 'CORREGIR_TEXTO' satisfies AccionAuditoria,
+        realizadoPorId: usuario.id,
+        realizadoPor: usuario.username,
+        detalles: {
+          cambios: { descripcion: { antes: original, despues: texto } },
+          reporte: `#${id}`, reportante: `${user.nombres} ${user.apellidos}`, dni: user.dni,
+        },
       });
     } catch (e) {
       await Promise.all(evidencias.guardadas.map((x) => unlink(x.rutaArchivo).catch(() => {})));
       throw e;
     }
 
+    this.panico.olvidarLista();
     this.gateway.emitNuevaIncidencia(incidencia);
     this.gateway.emitCasoAsignado(
       { incidenciaId: incidencia.id, codigo: incidencia.codigoIncidencia, area: area.nombre, por: usuario.username }, areaId,
@@ -169,7 +200,7 @@ export class ReportesAppService {
     this.logger.log(`Incidencia ${incidencia.codigoIncidencia} creada desde el reporte #${id}`);
 
     // La incidencia ya existe: si esto falla, la revisión periódica vuelve a avisar a la app
-    const estado = reporte.estado === 'RECIBIDO' ? 'EN_ATENCION' : reporte.estado;
+    const estado = conCodigo(reporte.estado);
     await this.cambiarEstado(id, estado, usuario.username, incidencia.codigoIncidencia).catch((e) => {
       this.logger.warn(`Reporte #${id}: no se pudo avisar a la app del código: ${e.message}`);
       this.gateway.emitReporteAppActualizado({ reporteId: id, estado });
@@ -200,25 +231,10 @@ export class ReportesAppService {
     };
   }
 
-  /** Incidencia de cada reporte que ya la tiene */
-  async codigosDeReportes() {
-    const filas = await this.prisma.incidencia.findMany({
-      where: { reporteAppId: { not: null } },
-      select: { id: true, codigoIncidencia: true, reporteAppId: true },
-    });
-    return new Map(filas.map((i) => [i.reporteAppId!, { id: i.id, codigoIncidencia: i.codigoIncidencia ?? '' }]));
-  }
-
-  /** Agrega la jurisdicción y la incidencia vinculada a cada reporte */
-  private async conIncidencia(reportes: ReporteRemoto[]) {
-    const porReporte = await this.codigosDeReportes();
-    return reportes.map((r) => {
-      return {
-        ...r,
-        jurisdiccion: this.panico.jurisdiccionNombre(r.lat, r.lng),
-        incidenciaCecom: porReporte.get(r.id) ?? null,
-      };
-    });
+  /** Agrega la jurisdicción y la incidencia vinculada al reporte */
+  private async conIncidencia(r: ReporteRemoto) {
+    const incidenciaCecom = await this.prisma.incidencia.findFirst({ where: { reporteAppId: r.id }, select: { id: true, codigoIncidencia: true } });
+    return { ...r, jurisdiccion: this.panico.jurisdiccionNombre(r.lat, r.lng), incidenciaCecom };
   }
 
   private async descargarEvidencias(reporte: ReporteRemoto) {
