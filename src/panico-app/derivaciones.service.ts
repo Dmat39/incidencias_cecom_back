@@ -56,7 +56,7 @@ export class DerivacionesService {
         orderBy: { nombre: 'asc' },
         select: {
           id: true, nombre: true, origenes: true,
-          usuarios: { select: { usuario: { select: { username: true, habilitado: true, areaId: true, personal: { select: { estado: true } } } } } },
+          usuarios: { select: { usuario: { select: { username: true, cargoAutoridad: true, habilitado: true, areaId: true, personal: { select: { estado: true } } } } } },
         },
       }),
     ]);

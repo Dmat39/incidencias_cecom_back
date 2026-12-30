@@ -23,6 +23,7 @@ const SELECT_USUARIO = {
   username: true,
   habilitado: true,
   dni: true,
+  cargoAutoridad: true,
   personal: { select: { estado: true, cargo: true, subgerencia: true } },
   areaId: true,
   area: { select: { id: true, codigo: true, nombre: true } },
@@ -40,7 +41,7 @@ const MODULOS_RETIRADOS = ['serenos', 'svi'];
 const SIN_ACCESO: Prisma.UsuarioWhereInput = {
   OR: [
     { habilitado: false },
-    { dni: null, OR: [{ username: null }, { username: { not: 'admin' } }] },
+    { dni: null, cargoAutoridad: null, OR: [{ username: null }, { username: { not: 'admin' } }] },
     { dni: { not: null }, personal: { estado: { not: 'ACTIVO' } } },
   ],
 };
@@ -114,6 +115,16 @@ export class UsuariosService {
     if (!area) throw new BadRequestException(`El área #${areaId} no existe o está deshabilitada`);
   }
 
+  /** Entra sin que Gestionate la controle: solo un admin la habilita, y con nombre completo. */
+  private autoridad(dto: { cargoAutoridad?: string | null; nombres?: string | null; apellidos?: string | null }, autor: UsuarioSesion) {
+    if (!autor.roles.includes('admin')) {
+      throw new ForbiddenException('Solo un administrador puede dar acceso a una autoridad sin Gestionate');
+    }
+    const [cargo, nombres, apellidos] = [dto.cargoAutoridad, dto.nombres, dto.apellidos].map((t) => t?.trim() ?? '');
+    if (!cargo || !nombres || !apellidos) throw new BadRequestException('Escribe el cargo, los nombres y los apellidos');
+    return { cargo, nombres, apellidos, areaId: null };
+  }
+
   /** Persona activa en Gestionate y sin otra cuenta. */
   private async personaPara(dni: string, usuarioId?: number) {
     const persona = await this.gestionate.buscarPorDni(dni);
@@ -142,7 +153,7 @@ export class UsuariosService {
     if (filters?.estado === 'con_acceso') {
       where.AND = {
         habilitado: true,
-        OR: [{ personal: { estado: 'ACTIVO' } }, { dni: null, username: 'admin' }],
+        OR: [{ personal: { estado: 'ACTIVO' } }, { dni: null, username: 'admin' }, { dni: null, cargoAutoridad: { not: null } }],
       };
     }
     if (filters?.search?.trim()) {
@@ -187,7 +198,8 @@ export class UsuariosService {
   }
 
   async create(dto: CreateUsuarioDto, autor: UsuarioSesion) {
-    const persona = await this.personaPara(dto.dni);
+    if (!dto.dni && !dto.cargoAutoridad) throw new BadRequestException('Busca a la persona por su DNI');
+    const persona = dto.dni ? await this.personaPara(dto.dni) : this.autoridad(dto, autor);
     const areaId = dto.areaId ?? persona.areaId ?? autor.areaId;
     await this.validarArea(areaId, autor.areaId, autor);
     const exists = await this.prisma.usuario.findFirst({
@@ -203,6 +215,7 @@ export class UsuariosService {
     const creado = await this.prisma.usuario.create({
       data: {
         ...rest,
+        cargoAutoridad: dto.dni ? null : persona.cargo,
         nombres: persona.nombres,
         apellidos: persona.apellidos,
         areaId,
@@ -228,11 +241,24 @@ export class UsuariosService {
       const persona = await this.personaPara(dto.dni, id);
       data.nombres = persona.nombres;
       data.apellidos = persona.apellidos;
+      data.cargoAutoridad = null;
     } else {
       delete data.dni;
+      const cargo = dto.cargoAutoridad?.trim() || null;
       if (actual.dni) {
         delete data.nombres;
         delete data.apellidos;
+        delete data.cargoAutoridad;
+      } else if (dto.cargoAutoridad !== undefined && cargo !== actual.cargoAutoridad) {
+        if (cargo) {
+          const a = this.autoridad({ nombres: actual.nombres, apellidos: actual.apellidos, ...dto }, autor);
+          Object.assign(data, { cargoAutoridad: a.cargo, nombres: a.nombres, apellidos: a.apellidos });
+        } else {
+          if (!autor.roles.includes('admin')) throw new ForbiddenException('Solo un administrador puede quitar el cargo de una autoridad');
+          data.cargoAutoridad = null;
+        }
+      } else {
+        delete data.cargoAutoridad;
       }
     }
     if (dto.habilitado === false && id === autor.id) {

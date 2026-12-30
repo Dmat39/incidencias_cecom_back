@@ -7,15 +7,35 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 
 export class CreateUsuarioDto {
   // Identifica a la persona en Gestionate: de ahí salen los nombres y el área
-  @ApiProperty()
-  @IsNotEmpty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  dni: string;
+  dni?: string;
+
+  // Gerentes y subgerentes que no están en Gestionate: va en lugar del DNI
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  cargoAutoridad?: string | null;
+
+  // Solo para cuentas sin DNI: en las demás el nombre viene de Gestionate
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  nombres?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  apellidos?: string;
 
   @ApiProperty()
   @IsEmail()
