@@ -32,6 +32,7 @@ model Unidad {
   habilitado  Boolean      @default(true)
   incidencias Incidencia[]
   tipoCasos   TipoCaso[]
+  areas       Area[]
   rutas       Ruta[]
   createdAt   DateTime     @default(now()) @db.Timestamptz(6)
   updatedAt   DateTime     @updatedAt @db.Timestamptz(6)
@@ -202,7 +203,9 @@ model Area {
   codigo      String       @unique
   nombre      String
   habilitado  Boolean      @default(true)
-  usaTipos    Boolean      @default(false) // solo Serenazgo clasifica con tipo y subtipo
+  usaTipos    Boolean      @default(true) // clasifica con tipo y subtipo
+  unidadId    Int?         // unidad de sus incidencias; sus tipos de caso son los de esa unidad
+  unidad      Unidad?      @relation(fields: [unidadId], references: [id])
   usuarios    Usuario[]
   incidencias Incidencia[]
   personal    Personal[]
@@ -378,6 +381,7 @@ model RefreshToken {
   revokedAt DateTime? @db.Timestamptz(6)
   createdAt DateTime  @default(now()) @db.Timestamptz(6)
 
+  @@index([usuarioId])
   @@map("refresh_tokens")
 }
 
@@ -394,6 +398,7 @@ model AuditoriaUsuario {
   detalles          Json?
   createdAt         DateTime @default(now()) @db.Timestamptz(6)
 
+  @@index([createdAt])
   @@map("auditoria_usuarios")
 }
 
@@ -513,6 +518,14 @@ model Incidencia {
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 
   @@index([areaId, registradoEn])
+  @@index([createdAt])
+  @@index([areaId, createdAt])
+  @@index([registradoEn])
+  @@index([tipoCasoId])
+  @@index([unidadId])
+  // Buscar una parte del código o de la dirección (extensión pg_trgm)
+  @@index([codigoIncidencia(ops: raw("gin_trgm_ops"))], type: Gin, map: "incidencias_codigoIncidencia_trgm_idx")
+  @@index([direccion(ops: raw("gin_trgm_ops"))], type: Gin, map: "incidencias_direccion_trgm_idx")
   @@map("incidencias")
 }
 
@@ -541,6 +554,7 @@ model Evidencia {
   createdAt         DateTime   @default(now()) @db.Timestamptz(6)
   updatedAt         DateTime   @updatedAt @db.Timestamptz(6)
 
+  @@index([incidenciaId])
   @@map("evidencias")
 }
 

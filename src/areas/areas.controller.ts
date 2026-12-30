@@ -16,7 +16,7 @@ export class AreasController {
     return this.prisma.area.findMany({
       where: { habilitado: true },
       orderBy: { id: 'asc' },
-      select: { id: true, codigo: true, nombre: true, usaTipos: true },
+      select: { id: true, codigo: true, nombre: true, usaTipos: true, unidadId: true },
     });
   }
 }

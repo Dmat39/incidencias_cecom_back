@@ -118,7 +118,7 @@ export class AuthService {
     const [area, datos] = await Promise.all([
       this.prisma.area.findUnique({
         where: { id: user.areaId },
-        select: { id: true, codigo: true, nombre: true, usaTipos: true },
+        select: { id: true, codigo: true, nombre: true, usaTipos: true, unidadId: true },
       }),
       this.prisma.usuario.findUnique({ where: { id: user.id }, select: { nombres: true, apellidos: true, email: true } }),
     ]);

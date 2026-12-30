@@ -136,11 +136,6 @@ async function main() {
       create: { id: 3, descripcion: 'ATENDIDA' },
     }),
     prisma.estadoIncidencia.upsert({
-      where: { id: 4 },
-      update: {},
-      create: { id: 4, descripcion: 'CERRADA' },
-    }),
-    prisma.estadoIncidencia.upsert({
       where: { id: 5 },
       update: {},
       create: { id: 5, descripcion: 'CANCELADA' },
