@@ -29,6 +29,12 @@ export class FilterIncidenciaDto extends PaginationDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  areaId?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
   unidadId?: number;
 
   @ApiPropertyOptional()

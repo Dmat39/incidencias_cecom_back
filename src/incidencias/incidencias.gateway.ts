@@ -34,6 +34,8 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
   alDesconectar?: (socketId: string) => void;
   /** Y aquí, de que a alguien le cambiaron lo que puede ver o hacer */
   alCambiarPermisos?: (user: UsuarioSesion) => void;
+  /** Se guardó o eliminó un rol */
+  alCambiarRoles?: () => void;
 
   constructor(
     private readonly jwt: JwtService,
@@ -88,6 +90,7 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
       const suya = (socket.data.sesion as JwtPayload).sub === usuarioId;
       if (usuarioId === undefined || suya) void this.revisar(socket, suya);
     }
+    if (usuarioId === undefined) this.alCambiarRoles?.();
     this.server.emit('usuarios-cambio', {});
   }
 
@@ -139,10 +142,6 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
 
   emitIncidenciaAtendida(incidencia: any) {
     this.paraArea(incidencia).emit('incidencia-atendida', incidencia);
-  }
-
-  emitIncidenciaCerrada(incidencia: any) {
-    this.paraArea(incidencia).emit('incidencia-cerrada', incidencia);
   }
 
   /** Solo a quienes, por su rol, les toca ese aviso. */

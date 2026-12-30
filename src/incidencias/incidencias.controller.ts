@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseEnumPipe,
   ParseIntPipe,
   Patch,
   Post,
@@ -23,7 +24,7 @@ import { RequierePermiso } from '../auth/decorators/permisos.decorator';
 import { RequiereAccion } from '../auth/decorators/accion.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { alcanceDe, type UsuarioSesion } from '../auth/alcance';
-import { IncidenciasService } from './incidencias.service';
+import { IncidenciasService, TURNOS, type Turno } from './incidencias.service';
 import { EvidenciasService } from '../evidencias/evidencias.service';
 import { CreateIncidenciaDto } from './dto/create-incidencia.dto';
 import {
@@ -60,10 +61,14 @@ export class IncidenciasController {
     @Query('fechaFin')       fechaFin?: string,
     @Query('tipoCasoIds')    tipoCasoIds?: string,
     @Query('subTipoCasoIds') subTipoCasoIds?: string,
+    @Query('areaId', new ParseIntPipe({ optional: true })) areaId?: number,
+    @Query('situacionId', new ParseIntPipe({ optional: true })) situacionId?: number,
+    @Query('severidadId', new ParseIntPipe({ optional: true })) severidadId?: number,
+    @Query('turno', new ParseEnumPipe(TURNOS, { optional: true })) turno?: Turno,
   ) {
     const parsedTipos    = tipoCasoIds    ? tipoCasoIds.split(',').map(Number).filter(Boolean)    : undefined;
     const parsedSubtipos = subTipoCasoIds ? subTipoCasoIds.split(',').map(Number).filter(Boolean) : undefined;
-    return this.incidenciasService.getDashboardStats(alcanceDe(user), fechaInicio, fechaFin, parsedTipos, parsedSubtipos);
+    return this.incidenciasService.getDashboardStats(alcanceDe(user), fechaInicio, fechaFin, parsedTipos, parsedSubtipos, { areaId, situacionId, severidadId, turno });
   }
 
   @Get('mapa')
