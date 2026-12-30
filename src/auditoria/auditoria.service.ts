@@ -28,6 +28,8 @@ export type AccionAuditoria =
   | 'RECHAZAR_CORREO'
   | 'GENERAR_CODIGO'
   | 'DERIVAR'
+  | 'CORREGIR_TEXTO'
+  | 'ABRIR_CASO'
   | 'SINCRONIZAR'
   // Validación en el SVI
   | 'SELECCIONAR'

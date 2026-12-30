@@ -65,6 +65,9 @@ export const REGLAS: Regla[] = [
   { patron: /^svi\/eventos$/, modulo: 'SVI', omitir: true },
   { patron: /^reportes\//, modulo: 'Reportes', accion: 'EXPORTAR' },
 
+  // Abrir un caso lo toma; cerrar la ventana solo lo suelta, no cambia nada
+  { patron: /^panico-app\/casos\/\w+\/\d+\/turno$/, modulo: 'Validación general', accion: 'ABRIR_CASO' },
+  { patron: /^panico-app\/casos\/\w+\/\d+\/turno\//, modulo: 'Validación general', omitir: true },
   { patron: /^panico-app\/webhook\//, modulo: 'Botón de pánico', omitir: true },
   { patron: /^panico-app\/alertas\/\d+\/incidencia$/, modulo: 'Botón de pánico', accion: 'CREAR' },
   { patron: /^panico-app\/alertas\/\d+\/estado$/, modulo: 'Botón de pánico', accion: 'CAMBIAR_ESTADO' },

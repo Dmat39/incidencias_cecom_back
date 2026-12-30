@@ -2,6 +2,7 @@ import {
   CallHandler,
   ExecutionContext,
   Injectable,
+  Logger,
   NestInterceptor,
 } from '@nestjs/common';
 import { from, Observable, switchMap, tap } from 'rxjs';
@@ -34,6 +35,8 @@ function idDeRuta(ruta: string) {
  */
 @Injectable()
 export class AuditoriaInterceptor implements NestInterceptor {
+  private readonly logger = new Logger(AuditoriaInterceptor.name);
+
   constructor(
     private readonly auditoriaService: AuditoriaService,
     private readonly prisma: PrismaService,
@@ -72,9 +75,10 @@ export class AuditoriaInterceptor implements NestInterceptor {
               // Asíncrono: no retrasa la respuesta
               this.registrar({
                 request, regla, accion, id, responseData, registroAntes, relacionAntes,
-              }).catch(() => {
-                // Silenciar errores de auditoría para no romper la respuesta
-              }),
+              }).catch((e) =>
+                // No rompe la respuesta, pero tampoco pasa desapercibido
+                this.logger.error(`No se auditó ${method} ${ruta} de ${user.username}: ${e.message}`),
+              ),
           }),
         ),
       ),
