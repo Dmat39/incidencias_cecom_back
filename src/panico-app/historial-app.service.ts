@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { alcanza, OTRAS_AREAS, VECINOS, type Aviso } from '../auth/ambito';
 import type { UsuarioSesion } from '../auth/alcance';
+import { PrismaService } from '../prisma/prisma.service';
 import { PanicoAppService } from './panico-app.service';
 import type { EstadoReporte, HistorialAppDto, Registro } from './reportes-app.controller';
 import { ABIERTOS, IndiceCasosService, type AlertaRemota, type Caso, type Clase, type Detalle } from './indice-casos.service';
@@ -56,6 +57,7 @@ export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
     private readonly indice: IndiceCasosService,
     private readonly panico: PanicoAppService,
     private readonly reportes: ReportesAppService,
+    private readonly prisma: PrismaService,
   ) {}
 
   onModuleInit() {
@@ -186,6 +188,28 @@ export class HistorialAppService implements OnModuleInit, OnModuleDestroy {
       grupos: [...grupos].map(([nombre, g]) => ({ nombre, ...g })),
       zonas: [...zonas].map(([nombre, total]) => ({ nombre, total })).sort((a, b) => b.total - a.total).slice(0, 6),
     };
+  }
+
+  /** Para el mapa: los casos desde ese día que se enviaron a alguna subgerencia. */
+  async enSubgerencias(user: UsuarioSesion, desde: string) {
+    await this.indice.alDia();
+    const dia = new Date(inicioDia(desde));
+    const enviados = await this.prisma.derivacion.findMany({
+      // Un caso no se pudo derivar antes de llegar
+      where: { subgerenciaId: { not: null }, estado: { not: 'FALLIDO' }, createdAt: { gte: dia } },
+      distinct: ['clase', 'avisoId', 'subgerenciaId'],
+      select: { clase: true, avisoId: true, subgerenciaId: true },
+    });
+    const puntos = new Map<Caso, number[]>();
+    for (const e of enviados) {
+      const c = this.indice.buscar(e.clase as Clase, e.avisoId);
+      if (!c || c.fecha < dia.getTime() || !alcanza(user.ambitos, this.avisoDe(c))) continue;
+      puntos.set(c, [...(puntos.get(c) ?? []), e.subgerenciaId!]);
+    }
+    return [...puntos].map(([c, subgerencias]) => ({
+      clase: c.clase, id: c.id, lat: c.lat, lng: c.lng, fecha: new Date(c.fecha).toISOString(),
+      subtipo: c.clase === 'sos' ? SUBTIPO_SOS : c.subtipo, registro: registroDe(c), incidencia: c.incidencia, subgerencias,
+    }));
   }
 
   async listar({ page, limit, ...q }: HistorialAppDto, user: UsuarioSesion) {

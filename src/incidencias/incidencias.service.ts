@@ -38,6 +38,7 @@ function limaEndOfDay(dateStr: string): Date {
 const PREFIJO_VALIDO = /^[A-Z]{1,6}$/;
 
 const MAX_INTENTOS_CODIGO = 10;
+const MAX_DIAS_MAPA = 92;
 
 const INCLUDE_INCIDENCIA = {
   area: { select: { id: true, codigo: true, nombre: true } },
@@ -313,6 +314,10 @@ export class IncidenciasService {
   async findMapa(alcance: Alcance, fechaInicio?: string, fechaFin?: string, turno?: string) {
     const desdeDia = fechaInicio || limaDate();
     const hastaDia = fechaFin   || limaDate();
+    const dias = (Date.parse(hastaDia) - Date.parse(desdeDia)) / 86_400_000;
+    if (!(dias >= 0)) throw new BadRequestException('Revisa las fechas del mapa');
+    // Todo el historial son cientos de miles de puntos: pedirlo frenaría a los demás
+    if (dias > MAX_DIAS_MAPA) throw new BadRequestException('El mapa muestra como máximo 3 meses');
 
     const SELECT = {
       id: true,
@@ -320,9 +325,17 @@ export class IncidenciasService {
       latitud: true,
       longitud: true,
       situacionId: true,
-      situacion: { select: { descripcion: true } },
-      tipoCaso: { select: { descripcion: true } },
+      areaId: true,
+      tipoCasoId: true,
       registradoEn: true,
+    };
+    // Los nombres van una sola vez, no repetidos en cada punto
+    const conNombres = async (puntos: Promise<object[]>) => {
+      const nombre = { select: { id: true, descripcion: true } };
+      const [filas, situaciones, tipos] = await Promise.all([
+        puntos, this.prisma.estadoIncidencia.findMany(nombre), this.prisma.tipoCaso.findMany(nombre),
+      ]);
+      return { puntos: filas, situaciones, tipos };
     };
 
     const BASE = { ...alcance, latitud: { not: null }, longitud: { not: null } };
@@ -348,13 +361,13 @@ export class IncidenciasService {
         cursor.setDate(cursor.getDate() + 1);
       }
 
-      return this.prisma.incidencia.findMany({
+      return conNombres(this.prisma.incidencia.findMany({
         where: { ...BASE, OR: ranges.map((r) => ({ registradoEn: r })) },
         select: SELECT,
-      });
+      }));
     }
 
-    return this.prisma.incidencia.findMany({
+    return conNombres(this.prisma.incidencia.findMany({
       where: {
         ...BASE,
         registradoEn: {
@@ -363,7 +376,7 @@ export class IncidenciasService {
         },
       },
       select: SELECT,
-    });
+    }));
   }
 
   async findCalor(alcance: Alcance) {

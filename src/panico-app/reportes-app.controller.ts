@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsISO8601, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -31,6 +31,12 @@ export class PeriodoDto {
 
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/)
   hasta?: string;
+}
+
+export class DesdeDto {
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Falta la fecha' })
+  @IsISO8601({ strict: true }, { message: 'Esa fecha no existe' })
+  desde: string;
 }
 
 export class HistorialAppDto extends PeriodoDto {
@@ -128,6 +134,15 @@ export class ReportesAppController {
   @ApiBearerAuth()
   listarHistorial(@CurrentUser() user: UsuarioSesion, @Query() query: HistorialAppDto) {
     return this.historial.listar(query, user);
+  }
+
+  /** Capa del mapa en vivo: lo que se envió a las subgerencias */
+  @Get('mapa/subgerencias')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('alertas')
+  @ApiBearerAuth()
+  enSubgerencias(@CurrentUser() user: UsuarioSesion, @Query() { desde }: DesdeDto) {
+    return this.historial.enSubgerencias(user, desde);
   }
 
   /** Quién tiene abierto cada caso ahora mismo */
