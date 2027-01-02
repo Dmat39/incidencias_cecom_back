@@ -24,6 +24,7 @@ export type AccionAuditoria =
   | 'RESTABLECER_CLAVE'
   | 'CERRAR_SESION'
   | 'QUITAR_ACCESO'
+  | 'PEDIR_CORREO'
   | 'APROBAR_CORREO'
   | 'RECHAZAR_CORREO'
   | 'GENERAR_CODIGO'

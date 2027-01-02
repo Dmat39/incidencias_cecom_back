@@ -11,12 +11,13 @@ import { IndiceCasosService } from './indice-casos.service';
 import { HistorialAppService } from './historial-app.service';
 import { TurnosService } from './turnos.service';
 import { VigiaService } from './vigia.service';
+import { AuditoriaModule } from '../auditoria/auditoria.module';
 import { CorreoModule } from '../correo/correo.module';
 import { GestionateModule } from '../gestionate/gestionate.module';
 import { IncidenciasModule } from '../incidencias/incidencias.module';
 
 @Module({
-  imports: [IncidenciasModule, GestionateModule, CorreoModule],
+  imports: [AuditoriaModule, IncidenciasModule, GestionateModule, CorreoModule],
   controllers: [CorreosPersonalController, PanicoAppController, ReportesAppController, CasosController],
   providers: [PanicoAppService, CorreosPersonalService, ReportesAppService, IndiceCasosService, HistorialAppService, TurnosService, DerivacionesService, VigiaService],
 })

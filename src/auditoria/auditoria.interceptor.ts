@@ -124,6 +124,8 @@ export class AuditoriaInterceptor implements NestInterceptor {
       if (Object.keys(enviado).length) detalles.datos = await svc.resumen(enviado);
     }
 
+    if (regla.detalle && data) Object.assign(detalles, regla.detalle(data));
+
     // Una edición que no cambió nada no se registra
     if (detalles.cambios && Object.keys(detalles.cambios).length === 0) return;
 

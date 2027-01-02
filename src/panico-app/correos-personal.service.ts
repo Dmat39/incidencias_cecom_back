@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import axios from 'axios';
+import { AuditoriaService } from '../auditoria/auditoria.service';
 import { areaPropia, type UsuarioSesion } from '../auth/alcance';
 import { CorreoService } from '../correo/correo.service';
 import { correoValido, ocultarCorreo } from '../correo/direcciones';
@@ -35,6 +36,7 @@ export class CorreosPersonalService {
     private readonly correo: CorreoService,
     private readonly gateway: IncidenciasGateway,
     private readonly app: PanicoAppService,
+    private readonly auditoria: AuditoriaService,
   ) {}
 
   private activo(dni: string) {
@@ -112,6 +114,14 @@ export class CorreosPersonalService {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return respuesta;
       throw e;
     }
+    // Quien lo pide solo dio un DNI: queda como hecho desde la app, no a nombre del trabajador
+    this.auditoria.registrarSinFallar({
+      modulo: 'Personal',
+      accion: 'PEDIR_CORREO',
+      usuarioAfectado: `${p.nombres} ${p.apellidos} · DNI ${p.dni}`,
+      realizadoPor: 'App municipal',
+      detalles: { datos: { correoActual: anterior, correoPedido: nuevo } },
+    });
     this.gateway.emitCorreoPorAprobar({ nombre: `${p.nombres} ${p.apellidos}` }, p.areaId);
     return { ...respuesta, registrado: true };
   }
@@ -177,17 +187,17 @@ export class CorreosPersonalService {
     const { url, headers } = this.app.getPanicoBackendConfig();
     try {
       await axios.post(`${url}/api/users/personal/${encodeURIComponent(cambio.dni)}/enviar-codigo`, {}, { headers, timeout: 45_000 });
-      return { nombre, correo: cambio.correoNuevo, enviado: true };
+      return { nombre, correoAnterior: anterior, correo: cambio.correoNuevo, enviado: true };
     } catch (e: any) {
       this.logger.warn(`Correo aprobado, pero no se envió el código: ${e.response?.data?.mensaje ?? e.message}`);
-      return { nombre, correo: cambio.correoNuevo, enviado: false };
+      return { nombre, correoAnterior: anterior, correo: cambio.correoNuevo, enviado: false };
     }
   }
 
   async rechazar(id: number, user: UsuarioSesion) {
-    const { p, nombre } = await this.tomar(id, user);
+    const { cambio, p, nombre } = await this.tomar(id, user);
     await this.cerrar(this.prisma, id, 'RECHAZADO', user);
     this.gateway.emitCorreoResuelto(p.areaId);
-    return { nombre };
+    return { nombre, correoAnterior: correoDe(p), correo: cambio.correoNuevo };
   }
 }

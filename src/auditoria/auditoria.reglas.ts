@@ -24,6 +24,8 @@ export interface Regla {
   /** Registro que se lee antes y después para guardar qué cambió. */
   modelo?: ModeloAuditado;
   relacion?: RelacionAuditada;
+  /** Detalle propio, a partir de lo que respondió la acción. */
+  detalle?: (data: any) => Record<string, unknown>;
   omitir?: boolean;
 }
 
@@ -75,8 +77,15 @@ export const REGLAS: Regla[] = [
   { patron: /^panico-app\/reportes\/\d+\/estado$/, modulo: 'Reportes de la app', accion: 'CAMBIAR_ESTADO' },
   { patron: /^panico-app\/casos\/\w+\/\d+\/derivar$/, modulo: 'Validación general', accion: 'DERIVAR' },
   { patron: /^panico-app\/personal\/\w+\/codigo$/, modulo: 'Personal', accion: 'GENERAR_CODIGO' },
-  { patron: /^panico-app\/correos\/\d+\/aprobar$/, modulo: 'Personal', accion: 'APROBAR_CORREO' },
-  { patron: /^panico-app\/correos\/\d+\/rechazar$/, modulo: 'Personal', accion: 'RECHAZAR_CORREO' },
+  // El pedido lo registra CorreosPersonalService: llega de la app, sin usuario de CECOM
+  {
+    patron: /^panico-app\/correos\/\d+\/aprobar$/, modulo: 'Personal', accion: 'APROBAR_CORREO',
+    detalle: (d) => ({ cambios: { correo: { antes: d.correoAnterior, despues: d.correo } } }),
+  },
+  {
+    patron: /^panico-app\/correos\/\d+\/rechazar$/, modulo: 'Personal', accion: 'RECHAZAR_CORREO',
+    detalle: (d) => ({ datos: { correoActual: d.correoAnterior, correoPedido: d.correo } }),
+  },
   { patron: /^panico-app\/personal\/\w+\/cerrar-sesion$/, modulo: 'Personal', accion: 'CERRAR_SESION' },
   { patron: /^panico-app\/personal\/\w+\/quitar-acceso$/, modulo: 'Personal', accion: 'QUITAR_ACCESO' },
   { patron: /^panico-app\/usuarios\/bloquear$/, modulo: 'Botón de pánico', accion: 'BLOQUEAR' },
