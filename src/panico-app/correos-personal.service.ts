@@ -7,6 +7,7 @@ import { AuditoriaService } from '../auditoria/auditoria.service';
 import { areaPropia, type UsuarioSesion } from '../auth/alcance';
 import { CorreoService } from '../correo/correo.service';
 import { correoValido, ocultarCorreo } from '../correo/direcciones';
+import { GestionateService } from '../gestionate/gestionate.service';
 import { ESTADO_ACTIVO } from '../gestionate/personal';
 import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { PrismaService } from '../prisma/prisma.service';
@@ -22,7 +23,7 @@ const SELECT = {
   cargo: true, subgerencia: true, areaId: true, area: { select: { nombre: true } },
 } satisfies Prisma.PersonalSelect;
 
-/** El aprobado en CECOM manda sobre el de Gestionate. */
+/** El aprobado en CECOM manda hasta que lo vuelvan a cambiar en Gestionate. */
 export const correoDe = (p: { correo: string | null; correoActualizado: string | null }) =>
   correoValido(p.correoActualizado) ?? correoValido(p.correo);
 
@@ -37,9 +38,11 @@ export class CorreosPersonalService {
     private readonly gateway: IncidenciasGateway,
     private readonly app: PanicoAppService,
     private readonly auditoria: AuditoriaService,
+    private readonly gestionate: GestionateService,
   ) {}
 
-  private activo(dni: string) {
+  private async activo(dni: string) {
+    await this.gestionate.ponerAlDia(dni);
     return this.prisma.personal.findFirst({ where: { dni, estado: ESTADO_ACTIVO }, select: SELECT });
   }
 
@@ -68,9 +71,11 @@ export class CorreosPersonalService {
         where: { dni, estado: { in: ['PENDIENTE', 'APROBADO', 'RECHAZADO'] } }, orderBy: { id: 'desc' },
       }),
     ]);
+    // Si ya le pusieron en Gestionate el correo que pidió, no queda nada por avisarle
+    const porAvisar = cambio && cambio.estado !== 'APROBADO' && cambio.correoNuevo !== correoDe(p);
     return {
       destino: destino && ocultarCorreo(this.correo.destinoPrueba ?? destino),
-      cambio: cambio && cambio.estado !== 'APROBADO' ? { estado: cambio.estado, correo: ocultarCorreo(cambio.correoNuevo) } : null,
+      cambio: porAvisar ? { estado: cambio.estado, correo: ocultarCorreo(cambio.correoNuevo) } : null,
     };
   }
 

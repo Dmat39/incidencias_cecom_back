@@ -20,6 +20,8 @@ export interface EmpleadoGestionate {
   jurisdiccion: string | null;
 }
 
+export const conCorreo = (correo: string | null) => !!correo?.includes('@');
+
 const normalizar = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
 
 /** Área de CECOM según la subgerencia. null = trabaja en un área sin incidencias propias. */

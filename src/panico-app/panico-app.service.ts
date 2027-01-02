@@ -382,11 +382,14 @@ export class PanicoAppService implements OnModuleInit {
   }
 
   async personalActivo(dni: string) {
+    await this.gestionate.ponerAlDia(dni);
     const p = await this.prisma.personal.findFirst({
       where: { dni, estado: ESTADO_ACTIVO },
-      select: { cargo: true, subgerencia: true, area: { select: { nombre: true } } },
+      select: { nombres: true, apellidos: true, celular: true, cargo: true, subgerencia: true, area: { select: { nombre: true } } },
     });
-    return p ? { activo: true, cargo: p.cargo, area: p.area?.nombre ?? p.subgerencia } : { activo: false };
+    return p
+      ? { activo: true, nombres: p.nombres, apellidos: p.apellidos, telefono: p.celular, cargo: p.cargo, area: p.area?.nombre ?? p.subgerencia }
+      : { activo: false };
   }
 
   async catalogoApp() {

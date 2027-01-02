@@ -8,7 +8,7 @@ import { firstValueFrom } from 'rxjs';
 import { IncidenciasGateway } from '../incidencias/incidencias.gateway';
 import { PrismaService } from '../prisma/prisma.service';
 import {
-  areaDeSubgerencia, EmpleadoGestionate, ESTADO_ACTIVO, ESTADO_RETIRADO, unicosPorDni,
+  areaDeSubgerencia, conCorreo, EmpleadoGestionate, ESTADO_ACTIVO, ESTADO_RETIRADO, unicosPorDni,
 } from './personal';
 
 export interface PersonalGestionate {
@@ -27,17 +27,23 @@ const SELECT_PERSONAL = {
 
 /** Mínimo entre consultas a Gestionate por un DNI que no está en la copia. */
 const ESPERA_CONSULTA_MS = 10_000;
+/** Preguntar por una persona no debe hacerla esperar: pasado esto se usa la copia. */
+const TIEMPO_UNO_MS = 2500;
+/** Si Gestionate no respondió, no se le vuelve a preguntar por personas durante este rato. */
+const PAUSA_CAIDO_MS = 15_000;
 
 /**
  * El personal sale solo de Gestionate. Se trabaja con una copia (tabla `personal`)
  * que se actualiza cada GESTIONATE_SYNC_MIN minutos: si Gestionate se cae, CECOM
- * sigue funcionando con los últimos datos.
+ * sigue funcionando con los últimos datos. Lo que ve el trabajador en su app se pregunta
+ * al momento con `ponerAlDia`.
  */
 @Injectable()
 export class GestionateService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(GestionateService.name);
   private reloj?: NodeJS.Timeout;
   private ultimaConsulta = 0;
+  private caidoHasta = 0;
   private enCurso?: Promise<{ total: number; activos: number }>;
 
   constructor(
@@ -63,6 +69,36 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
   sincronizar() {
     this.enCurso ??= this.actualizarCopia().finally(() => (this.enCurso = undefined));
     return this.enCurso;
+  }
+
+  /** Trae los datos actuales de una persona. Nunca falla: si Gestionate no responde, vale la copia. */
+  async ponerAlDia(dni: string) {
+    if (Date.now() < this.caidoHasta) return;
+    try {
+      const { data } = await firstValueFrom(
+        this.http.get<{ data: EmpleadoGestionate[] }>('empleado/cecom', {
+          params: { dni },
+          headers: { 'x-api-key': this.config.get<string>('GESTIONATE_API_KEY') ?? '' },
+          timeout: TIEMPO_UNO_MS,
+        }),
+      );
+      const e = unicosPorDni(Array.isArray(data.data) ? data.data : []).find((x) => x.dni === dni);
+      const copia = e && (await this.prisma.personal.findUnique({ where: { dni }, select: { correo: true } }));
+      if (!e || !copia) return; // altas, bajas y cambios de DNI los resuelve la copia completa
+      const { id, nombres, apellidos, celular, correo = null, cargo, subgerencia, jurisdiccion, turno, estado } = e;
+      await this.prisma.personal.update({
+        where: { dni },
+        data: {
+          gestionateId: id, nombres: nombres.trim(), apellidos: apellidos.trim(), celular, correo, cargo, subgerencia,
+          jurisdiccion, turno, estado, areaId: areaDeSubgerencia(subgerencia),
+          // El último cambio manda: si lo corrigieron en Gestionate, deja de valer el aprobado antes en CECOM
+          ...(conCorreo(correo) && correo !== copia.correo && { correoActualizado: null }),
+        },
+      });
+    } catch (e: any) {
+      this.caidoHasta = Date.now() + PAUSA_CAIDO_MS;
+      this.logger.warn(`Se usa la copia: no se pudo consultar a una persona en Gestionate (${e.message})`);
+    }
   }
 
   private async actualizarCopia() {
@@ -113,7 +149,11 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
           "apellidos" = excluded."apellidos", "celular" = excluded."celular", "correo" = excluded."correo", "cargo" = excluded."cargo",
           "subgerencia" = excluded."subgerencia", "jurisdiccion" = excluded."jurisdiccion",
           "turno" = excluded."turno", "estado" = excluded."estado", "areaId" = excluded."areaId",
-          "sincronizadoEn" = excluded."sincronizadoEn"`,
+          "sincronizadoEn" = excluded."sincronizadoEn",
+          -- El último cambio manda, igual que en ponerAlDia
+          "correoActualizado" = CASE
+            WHEN excluded."correo" LIKE '%@%' AND excluded."correo" IS DISTINCT FROM "personal"."correo" THEN NULL
+            ELSE "personal"."correoActualizado" END`,
       // now() es la hora de la transacción: lo que quedó atrás no vino en esta respuesta
       this.prisma.$executeRaw`
         UPDATE "personal" SET "estado" = ${ESTADO_RETIRADO} WHERE "sincronizadoEn" < now()`,
