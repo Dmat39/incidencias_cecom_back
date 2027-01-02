@@ -1,5 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+
+/** Catálogo de Serenazgo: lo usa toda unidad que todavía no tiene tipos propios. */
+export const TIPOS_COMUNES: Prisma.TipoCasoWhereInput = {
+  OR: [{ unidadId: null }, { unidad: { areas: { none: { codigo: { not: 'SERENAZGO' } } } } }],
+};
 
 @Injectable()
 export class CatalogosService {
@@ -19,7 +25,7 @@ export class CatalogosService {
   // ─── TIPO CASOS ────────────────────────────────────────────────────────────
   async findTipoCasos(unidadId?: number) {
     // Si se filtra por unidad y existen tipo_casos para esa unidad, devolverlos.
-    // Si no existen (p.ej. POLICÍA usa los mismos tipos que SERENAZGO), devolver todos.
+    // Si no existen (POLICÍA, FISCALIZACIÓN o TRANSPORTE hasta que carguen los suyos), los de Serenazgo.
     if (unidadId) {
       const filtered = await this.prisma.tipoCaso.findMany({
         where: { habilitado: true, unidadId },
@@ -29,7 +35,7 @@ export class CatalogosService {
       if (filtered.length > 0) return filtered;
     }
     return this.prisma.tipoCaso.findMany({
-      where: { habilitado: true },
+      where: { habilitado: true, ...(unidadId ? TIPOS_COMUNES : {}) },
       include: { unidad: true },
       orderBy: { codigo: 'asc' },
     });
@@ -95,7 +101,7 @@ export class CatalogosService {
 
   // ─── ESTADO INCIDENCIAS ────────────────────────────────────────────────────
   findEstadoIncidencias() {
-    return this.prisma.estadoIncidencia.findMany({ where: { habilitado: true } });
+    return this.prisma.estadoIncidencia.findMany({ where: { habilitado: true }, orderBy: { id: 'asc' } });
   }
   createEstadoIncidencia(data: any) { return this.prisma.estadoIncidencia.create({ data }); }
   updateEstadoIncidencia(id: number, data: any) { return this.prisma.estadoIncidencia.update({ where: { id }, data }); }

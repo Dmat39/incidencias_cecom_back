@@ -15,19 +15,19 @@ import { TipoMotos } from '@prisma/client';
 
 export class CreateIncidenciaDto {
   @ApiPropertyOptional()
-  @IsNotEmpty({ message: 'La unidad es obligatoria' })
+  @IsOptional() // obligatorio solo si el área usa tipos
   @IsInt()
-  unidadId: number;
+  unidadId?: number;
 
   @ApiPropertyOptional()
-  @IsNotEmpty({ message: 'El tipo de caso es obligatorio' })
+  @IsOptional() // obligatorio solo si el área usa tipos
   @IsInt()
-  tipoCasoId: number;
+  tipoCasoId?: number;
 
   @ApiPropertyOptional()
-  @IsNotEmpty({ message: 'El subtipo de caso es obligatorio' })
+  @IsOptional() // obligatorio solo si el área usa tipos
   @IsInt()
-  subTipoCasoId: number;
+  subTipoCasoId?: number;
 
   @ApiPropertyOptional()
   @IsNotEmpty({ message: 'El tipo de reportante es obligatorio' })

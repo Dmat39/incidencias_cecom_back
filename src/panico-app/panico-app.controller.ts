@@ -1,90 +1,124 @@
-import {
-  Controller, Post, Get, Patch, Body, Param, Query,
-  HttpCode, UseGuards, Headers, UnauthorizedException,
-} from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, Param, HttpCode, UseGuards, ParseIntPipe, Query } from '@nestjs/common';
 import { ApiBearerAuth } from '@nestjs/swagger';
-import { IsNumber, IsOptional } from 'class-validator';
-import { Type } from 'class-transformer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { RequierePermiso } from '../auth/decorators/permisos.decorator';
+import type { UsuarioSesion } from '../auth/alcance';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { CreateIncidenciaDto } from '../incidencias/dto/create-incidencia.dto';
+import { RequiereAccion } from '../auth/decorators/accion.decorator';
+import { HistorialAppService } from './historial-app.service';
+import { TurnosService } from './turnos.service';
+import { ListarUsuariosAppDto } from './dto/listar-usuarios-app.dto';
+import { LlaveAppGuard } from './llave-app.guard';
 import { PanicoAppService } from './panico-app.service';
-
-export class CrearIncidenciaDto {
-  @IsNumber()
-  @Type(() => Number)
-  tipoCasoId: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Type(() => Number)
-  subTipoCasoId?: number;
-
-  @IsOptional()
-  @IsNumber()
-  @Type(() => Number)
-  operadorId?: number;
-}
-
-// Mantenemos PanicoAlertaDto exportado para compatibilidad de tipos aunque ya no se use en el endpoint
-export class PanicoAlertaDto {}
+import { PeriodoDto } from './reportes-app.controller';
 
 @Controller('panico-app')
 export class PanicoAppController {
-  constructor(private readonly service: PanicoAppService) {}
+  constructor(
+    private readonly service: PanicoAppService,
+    private readonly historial: HistorialAppService,
+    private readonly turnos: TurnosService,
+  ) {}
 
   /**
    * Webhook llamado por panico-backend cuando se crea una nueva alerta.
    * No requiere JWT — autenticado con x-api-key (PANICO_API_KEY).
    */
   @Post('webhook/nueva-alerta')
+  @UseGuards(LlaveAppGuard)
   @HttpCode(200)
   webhookNuevaAlerta(
-    @Headers('x-api-key') apiKey: string,
-    @Body() body: { alertaId: number },
+    @Body() body: { alertaId: number; lat?: number; lng?: number },
   ) {
-    const expected = process.env.PANICO_API_KEY;
-    if (expected && apiKey !== expected) throw new UnauthorizedException('API key inválida');
-    this.service.procesarWebhookNuevaAlerta(body.alertaId);
+    // Sin esperar: la app no debe quedar pendiente de la ubicación
+    void this.service.procesarWebhookNuevaAlerta(Number(body.alertaId), body);
     return { ok: true };
   }
 
-  /** Listado paginado de alertas del botón de pánico (proxy a panico-backend) */
-  @Get('alertas')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @RequierePermiso('alertas')
-  @ApiBearerAuth()
-  async listarAlertas(
-    @CurrentUser() user: { id: number; username: string },
-    @Query('page') page = '1',
-    @Query('limit') limit = '20',
-    @Query('fecha') fecha?: string,
-    @Query('estado') estado?: string,
-  ) {
-    return this.service.listarAlertas(+page, +limit, fecha, estado, user.id);
+  /**
+   * La app pregunta si alguien sigue siendo personal activo.
+   * Autenticado con x-api-key; sin llave configurada no responde, porque son datos de personal.
+   */
+  @Get('webhook/personal/:dni')
+  @UseGuards(LlaveAppGuard)
+  personalActivo(@Param('dni') dni: string) {
+    return this.service.personalActivo(dni);
   }
 
-  /** Crea una incidencia CECOM manualmente a partir de una alerta del botón de pánico */
+  /** Tipos y subtipos vigentes, para que el personal clasifique desde la app */
+  @Get('webhook/catalogo')
+  @UseGuards(LlaveAppGuard)
+  catalogo() {
+    return this.service.catalogoApp();
+  }
+
+  /** Cuentas de la app del trabajador: quién está conectado, desde qué celular y códigos sin usar */
+  @Get('personal')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('usuarios')
+  @ApiBearerAuth()
+  listarPersonal(@CurrentUser() user: UsuarioSesion) {
+    return this.service.listarPersonal(user);
+  }
+
+  @Get('personal/:dni/movimientos')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('usuarios')
+  @ApiBearerAuth()
+  movimientosPersonal(@Param('dni') dni: string, @CurrentUser() user: UsuarioSesion) {
+    return this.service.movimientosPersonal(dni, user);
+  }
+
+  @Patch('personal/:dni/cerrar-sesion')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('usuarios')
+  @ApiBearerAuth()
+  cerrarSesionPersonal(@Param('dni') dni: string, @CurrentUser() user: UsuarioSesion) {
+    return this.service.cambiarAccesoPersonal(dni, 'cerrar-sesion', user);
+  }
+
+  @Patch('personal/:dni/quitar-acceso')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('usuarios')
+  @ApiBearerAuth()
+  quitarAccesoPersonal(@Param('dni') dni: string, @CurrentUser() user: UsuarioSesion, @Body('motivo') motivo?: string) {
+    return this.service.cambiarAccesoPersonal(dni, 'quitar-acceso', user, motivo);
+  }
+
+  /** Código de un solo uso: crea la cuenta del trabajador, o la pasa a otro celular con otra contraseña */
+  @Post('personal/:dni/codigo')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('usuarios')
+  @ApiBearerAuth()
+  async generarCodigoPersonal(@Param('dni') dni: string, @CurrentUser() user: UsuarioSesion) {
+    return this.service.generarCodigoPersonal(dni, user);
+  }
+
+  /** Registra la incidencia de una alerta SOS: guarda, genera el código y cierra la alerta */
   @Post('alertas/:id/incidencia')
   @HttpCode(201)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
+  @RequiereAccion('validar')
   async crearIncidencia(
-    @Param('id') id: string,
-    @Body() dto: CrearIncidenciaDto,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateIncidenciaDto,
+    @CurrentUser() user: UsuarioSesion,
   ) {
-    return this.service.crearIncidenciaManual(+id, dto.tipoCasoId, dto.subTipoCasoId, dto.operadorId);
+    return this.turnos.enTurno('sos', id, user, () => this.service.registrarIncidencia(id, dto, user));
   }
 
-  /** Estadísticas para el dashboard */
+  /** Lo que llegó a Validación general en el periodo, para el panel general */
   @Get('stats')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  async obtenerStats() {
-    return this.service.obtenerStats();
+  obtenerStats(@CurrentUser() user: UsuarioSesion, @Query() q: PeriodoDto) {
+    return this.historial.stats(user, q.desde, q.hasta);
   }
 
   /** Cambia el estado de una alerta en panico-backend (proxy autenticado) */
@@ -93,43 +127,60 @@ export class PanicoAppController {
   @RequierePermiso('alertas')
   @ApiBearerAuth()
   async cambiarEstado(
-    @Param('id') id: string,
-    @Body() body: { estado: string; operadorRef?: string },
-    @CurrentUser() user: { id: number; username: string },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { estado: string; motivo?: string },
+    @CurrentUser() user: UsuarioSesion,
   ) {
-    return this.service.cambiarEstadoAlerta(+id, body.estado, body.operadorRef ?? user.username, user.username);
+    return this.turnos.enTurno('sos', id, user, async () => {
+      const motivo = await this.historial.exigirCambio('sos', id, body.estado, body.motivo, user);
+      return this.service.cambiarEstadoAlerta(id, body.estado, user.username, user.username, motivo);
+    });
   }
 
   /** Bloquea un usuario de la app por su DNI (proxy a panico-backend) */
   @Patch('usuarios/bloquear')
+  @RequiereAccion('validar')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
   async bloquearUsuario(
-    @Body() body: { dni: string; motivo: string; operadorRef: string; tipo?: string },
+    @Body() body: { dni: string; motivo: string; operadorRef?: string; tipo?: string },
+    @CurrentUser() user: { username: string },
   ) {
-    return this.service.bloquearUsuarioPorDni(body.dni, body.motivo, body.operadorRef, body.tipo);
+    // Quién bloquea sale de la sesión, no de lo que mande el navegador
+    return this.service.bloquearUsuarioPorDni(body.dni, body.motivo, user.username, body.tipo);
   }
 
   /** Desbloquea un usuario por ID (proxy a panico-backend) */
   @Patch('usuarios/:id/desbloquear')
+  @RequiereAccion('validar')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
   async desbloquearUsuario(
     @Param('id') id: string,
-    @Body() body: { operadorRef?: string },
+    @CurrentUser() user: { username: string },
   ) {
-    return this.service.desbloquearUsuario(+id, body.operadorRef ?? 'cecom-operador');
+    return this.service.desbloquearUsuario(+id, user.username);
   }
 
-  /** Lista todos los vecinos registrados en la app (proxy a panico-backend) */
+  /** Genera una contraseña temporal para un vecino que olvidó la suya */
+  @Patch('usuarios/:id/restablecer-password')
+  @RequiereAccion('validar')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @RequierePermiso('alertas')
+  @ApiBearerAuth()
+  async restablecerPassword(@Param('id', ParseIntPipe) id: number) {
+    return this.service.restablecerPassword(id);
+  }
+
+  /** Cuentas de la app, por páginas (proxy a panico-backend) */
   @Get('usuarios')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @RequierePermiso('alertas')
   @ApiBearerAuth()
-  async listarUsuarios() {
-    return this.service.listarUsuariosApp();
+  async listarUsuarios(@Query() q: ListarUsuariosAppDto) {
+    return this.service.listarUsuariosApp(q);
   }
 
   /** Historial de bloqueos de un vecino (proxy a panico-backend) */

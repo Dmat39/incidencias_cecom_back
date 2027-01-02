@@ -1,15 +1,9 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { IsString, Length } from 'class-validator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { RequierePermiso } from '../auth/decorators/permisos.decorator';
 import { GestionateService } from './gestionate.service';
-
-class GuardarLocalDto {
-  @IsString() dni: string;
-  @IsString() @Length(1) nombreCompleto: string;
-}
 
 @ApiTags('Gestionate')
 @ApiBearerAuth()
@@ -18,32 +12,26 @@ class GuardarLocalDto {
 export class GestionateController {
   constructor(private readonly gestionateService: GestionateService) {}
 
+  @Post('sincronizar')
+  @HttpCode(200)
+  @RequierePermiso('usuarios')
+  @ApiOperation({ summary: 'Traer ahora los cambios de Gestionate' })
+  sincronizar() {
+    return this.gestionateService.sincronizar();
+  }
+
+  @Get('personal/buscar-nombre')
+  @RequierePermiso('incidencias', 'usuarios')
+  @ApiOperation({ summary: 'Buscar personal activo por nombre o apellido' })
+  buscarPorNombre(@Query('q') q?: string) {
+    if (!q || q.trim().length < 2) return [];
+    return this.gestionateService.buscarPorNombre(q);
+  }
+
   @Get('personal/:dni')
-  @RequierePermiso('incidencias')
-  @ApiOperation({ summary: 'Buscar personal en Gestionate por DNI' })
+  @RequierePermiso('incidencias', 'usuarios')
+  @ApiOperation({ summary: 'Buscar personal activo por DNI' })
   buscarPorDni(@Param('dni') dni: string) {
     return this.gestionateService.buscarPorDni(dni);
-  }
-
-  @Get('personal/local/buscar-nombre')
-  @RequierePermiso('incidencias')
-  @ApiOperation({ summary: 'Buscar serenos en tabla local por nombre/apellido' })
-  buscarPorNombre(@Query('q') q: string) {
-    if (!q || q.trim().length < 2) return { data: [] };
-    return this.gestionateService.buscarPorNombre(q.trim());
-  }
-
-  @Get('personal/local/:dni')
-  @RequierePermiso('incidencias')
-  @ApiOperation({ summary: 'Buscar sereno en tabla local por DNI' })
-  buscarLocal(@Param('dni') dni: string) {
-    return this.gestionateService.buscarLocal(dni);
-  }
-
-  @Post('personal/local')
-  @RequierePermiso('incidencias')
-  @ApiOperation({ summary: 'Guardar sereno en tabla local' })
-  guardarLocal(@Body() dto: GuardarLocalDto) {
-    return this.gestionateService.guardarLocal(dto.dni, dto.nombreCompleto);
   }
 }

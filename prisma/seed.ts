@@ -136,11 +136,6 @@ async function main() {
       create: { id: 3, descripcion: 'ATENDIDA' },
     }),
     prisma.estadoIncidencia.upsert({
-      where: { id: 4 },
-      update: {},
-      create: { id: 4, descripcion: 'CERRADA' },
-    }),
-    prisma.estadoIncidencia.upsert({
       where: { id: 5 },
       update: {},
       create: { id: 5, descripcion: 'CANCELADA' },
@@ -342,28 +337,29 @@ async function main() {
   console.log('  ✅ Operadores');
 
   // ─── ROLES ────────────────────────────────────────────────────────────────
+  const ACCIONES = ['validar', 'descartar', 'derivar', 'editar', 'eliminar'];
   const rolAdmin = await prisma.rol.upsert({
     where: { nombre: 'admin' },
     update: {},
-    create: { nombre: 'admin', descripcion: 'Administrador del sistema' },
+    create: { nombre: 'admin', descripcion: 'Administrador del sistema', acciones: ACCIONES },
   });
 
   const rolOperador = await prisma.rol.upsert({
     where: { nombre: 'operador' },
     update: {},
-    create: { nombre: 'operador', descripcion: 'Operador de central' },
+    create: { nombre: 'operador', descripcion: 'Operador de central', acciones: ACCIONES },
   });
 
   const rolSupervisor = await prisma.rol.upsert({
     where: { nombre: 'supervisor' },
     update: {},
-    create: { nombre: 'supervisor', descripcion: 'Supervisor' },
+    create: { nombre: 'supervisor', descripcion: 'Supervisor', acciones: ACCIONES },
   });
 
   const rolValidador = await prisma.rol.upsert({
     where: { nombre: 'validador' },
     update: {},
-    create: { nombre: 'validador', descripcion: 'Validador SVI' },
+    create: { nombre: 'validador', descripcion: 'Validador', acciones: ACCIONES },
   });
 
   console.log('  ✅ Roles: admin, operador, supervisor, validador');
@@ -372,15 +368,13 @@ async function main() {
   const MODULOS_SEED = [
     { nombre: 'dashboard',   descripcion: 'Dashboard' },
     { nombre: 'incidencias', descripcion: 'Incidencias' },
-    { nombre: 'alertas',     descripcion: 'Alertas SJL' },
+    { nombre: 'alertas',     descripcion: 'Validación general' },
     { nombre: 'mapa',        descripcion: 'Mapa en Vivo' },
-    { nombre: 'serenos',     descripcion: 'Serenos' },
     { nombre: 'usuarios',    descripcion: 'Usuarios' },
     { nombre: 'catalogos',   descripcion: 'Catálogos' },
     { nombre: 'reportes',    descripcion: 'Reportes' },
     { nombre: 'metricas',    descripcion: 'Métricas' },
     { nombre: 'auditoria',   descripcion: 'Auditoría' },
-    { nombre: 'svi',         descripcion: 'SVI' },
   ];
 
   const permisosSeed = await Promise.all(
@@ -397,10 +391,10 @@ async function main() {
 
   // ─── ASIGNACIÓN ROL → MÓDULOS (preserva asignaciones existentes) ──────────
   const ROL_MODULOS: Array<{ rol: typeof rolAdmin; modulos: string[] }> = [
-    { rol: rolAdmin,      modulos: ['dashboard','incidencias','alertas','mapa','serenos','usuarios','catalogos','reportes','metricas','auditoria','svi'] },
+    { rol: rolAdmin,      modulos: ['dashboard','incidencias','alertas','mapa','usuarios','catalogos','reportes','metricas','auditoria'] },
     { rol: rolSupervisor, modulos: ['dashboard','incidencias','alertas','mapa','usuarios','catalogos','reportes','metricas'] },
     { rol: rolOperador,   modulos: ['dashboard','incidencias','alertas','mapa'] },
-    { rol: rolValidador,  modulos: ['dashboard','incidencias','svi'] },
+    { rol: rolValidador,  modulos: ['dashboard','incidencias','alertas','mapa'] },
   ];
 
   for (const { rol, modulos } of ROL_MODULOS) {

@@ -21,7 +21,14 @@ export class AuditoriaController {
     @Query('modulo') modulo?: string,
     @Query('search') search?: string,
     @Query('accion') accion?: string,
+    @Query('desde')  desde?: string,
+    @Query('hasta')  hasta?: string,
   ) {
-    return this.auditoriaService.findAll(+page, +limit, modulo, search, accion);
+    const fecha = /^\d{4}-\d{2}-\d{2}$/;
+    return this.auditoriaService.findAll(
+      +page, +limit, modulo, search, accion,
+      desde && fecha.test(desde) ? desde : undefined,
+      hasta && fecha.test(hasta) ? hasta : undefined,
+    );
   }
 }

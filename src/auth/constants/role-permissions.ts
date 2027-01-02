@@ -3,22 +3,22 @@ export const MODULOS = [
   'incidencias',
   'alertas',
   'mapa',
+  // Sin pantalla: solo protege la API antigua de serenos
   'serenos',
   'usuarios',
   'catalogos',
   'reportes',
   'metricas',
   'auditoria',
-  'svi',
 ] as const;
 
 export type Modulo = (typeof MODULOS)[number];
 
 export const ROLE_PERMISSIONS: Record<string, Modulo[]> = {
-  admin:      ['dashboard', 'incidencias', 'alertas', 'mapa', 'serenos', 'usuarios', 'catalogos', 'reportes', 'metricas', 'auditoria', 'svi'],
+  admin:      ['dashboard', 'incidencias', 'alertas', 'mapa', 'usuarios', 'catalogos', 'reportes', 'metricas', 'auditoria'],
   supervisor: ['dashboard', 'incidencias', 'alertas', 'mapa', 'usuarios', 'catalogos', 'reportes', 'metricas'],
   operador:   ['dashboard', 'incidencias', 'alertas', 'mapa'],
-  validador:  ['dashboard', 'incidencias', 'svi'],
+  validador:  ['dashboard', 'incidencias', 'alertas', 'mapa'],
 };
 
 export function getModulosForRoles(roles: string[]): Modulo[] {

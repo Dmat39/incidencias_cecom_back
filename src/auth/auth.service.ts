@@ -8,32 +8,81 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
+import type { UsuarioSesion } from './alcance';
+import { Intentos } from '../common/intentos';
 import { LoginDto } from './dto/login.dto';
 import { getModulosForRoles } from './constants/role-permissions';
+import { AuditoriaService } from '../auditoria/auditoria.service';
+import { bloqueoGestionate } from '../gestionate/personal';
+
+const VENTANA_LOGIN_MS = 15 * 60_000;
 
 @Injectable()
 export class AuthService {
+  private readonly porEquipo = new Intentos(5, VENTANA_LOGIN_MS);
+  private readonly porCuenta = new Intentos(30, VENTANA_LOGIN_MS);
+  private readonly porIp = new Intentos(100, VENTANA_LOGIN_MS); // toda la central puede salir con la misma IP
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
     private config: ConfigService,
+    private auditoria: AuditoriaService,
   ) {}
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, ip?: string) {
+    // Por cuenta y equipo, para que nadie pueda dejar fuera a otro equivocándose a propósito
+    const claves = [`${String(dto.username).toLowerCase()}|${ip}`, String(dto.username).toLowerCase(), `ip|${ip}`];
+    this.porEquipo.contar(claves[0]);
+    this.porCuenta.contar(claves[1]);
+    this.porIp.contar(claves[2]);
+    // Sin filtrar por habilitado: así la auditoría distingue "usuario
+    // deshabilitado" de "no existe". Al usuario se le responde lo mismo.
     const usuario = await this.prisma.usuario.findFirst({
       where: {
         OR: [{ username: dto.username }, { email: dto.username }],
-        habilitado: true,
       },
-      include: { roles: { include: { rol: true } } },
+      include: { roles: { include: { rol: true } }, personal: { select: { estado: true } } },
     });
 
-    if (!usuario || !(await bcrypt.compare(dto.password, usuario.password))) {
-      throw new UnauthorizedException('Credenciales incorrectas');
+    const bloqueo = usuario && bloqueoGestionate(usuario);
+    const motivo = !usuario
+      ? 'Usuario no existe'
+      : !usuario.habilitado
+        ? 'Usuario deshabilitado'
+        : !(await bcrypt.compare(dto.password, usuario.password))
+          ? 'Contraseña incorrecta'
+          : (bloqueo?.motivo ?? null);
+    if (!usuario || motivo) {
+      this.auditoria.registrarSinFallar({
+        modulo: 'Sesión',
+        accion: 'LOGIN_FALLIDO',
+        usuarioAfectado: String(dto.username).slice(0, 100),
+        usuarioAfectadoId: usuario?.id,
+        realizadoPor: String(dto.username).slice(0, 100),
+        detalles: { motivo, ip },
+      });
+      // Solo se explica el motivo a quien ya demostró ser el dueño de la cuenta
+      throw new UnauthorizedException(
+        bloqueo && motivo === bloqueo.motivo ? bloqueo.mensaje : 'Credenciales incorrectas',
+      );
     }
+
+    this.porEquipo.olvidar(claves[0]);
+    this.porCuenta.olvidar(claves[1]);
+    this.porIp.devolver(claves[2]);
 
     const roles = usuario.roles.map((ur) => ur.rol.nombre);
     const tokens = await this.generateTokens(usuario.id, usuario.username!, roles);
+    this.auditoria.registrarSinFallar({
+      modulo: 'Sesión',
+      accion: 'LOGIN',
+      usuarioAfectado: usuario.username ?? usuario.email,
+      usuarioAfectadoId: usuario.id,
+      realizadoPor: usuario.username ?? usuario.email,
+      realizadoPorId: usuario.id,
+      detalles: { roles, ip },
+    });
 
     return {
       usuario: {
@@ -51,9 +100,9 @@ export class AuthService {
   async refresh(usuarioId: number, oldRefreshToken: string) {
     const usuario = await this.prisma.usuario.findUnique({
       where: { id: usuarioId, habilitado: true },
-      include: { roles: { include: { rol: true } } },
+      include: { roles: { include: { rol: true } }, personal: { select: { estado: true } } },
     });
-    if (!usuario) throw new ForbiddenException();
+    if (!usuario || bloqueoGestionate(usuario)) throw new ForbiddenException();
 
     // Revocar token anterior
     await this.prisma.refreshToken.updateMany({
@@ -65,40 +114,27 @@ export class AuthService {
     return this.generateTokens(usuario.id, usuario.username!, roles);
   }
 
-  async me(user: {
-    id: number;
-    username: string;
-    roles: string[];
-    modulos?: string[];
-  }) {
-    const [directas, rolesConJurisdicciones] = await Promise.all([
-      this.prisma.usuarioJurisdiccionAsignada.findMany({
-        where: { usuarioId: user.id },
-        select: { jurisdiccionId: true },
+  async me(user: UsuarioSesion) {
+    const [area, datos] = await Promise.all([
+      this.prisma.area.findUnique({
+        where: { id: user.areaId },
+        select: { id: true, codigo: true, nombre: true, usaTipos: true, unidadId: true },
       }),
-      this.prisma.rol.findMany({
-        where: { nombre: { in: user.roles } },
-        select: { jurisdicciones: { select: { jurisdiccionId: true } } },
-      }),
+      this.prisma.usuario.findUnique({ where: { id: user.id }, select: { nombres: true, apellidos: true, email: true } }),
     ]);
 
     // Los módulos los calcula ya JwtStrategy contra la BD. Se reutilizan tal
     // cual para que el menú del front y RolesGuard nunca puedan divergir.
     const modulosPermitidos = user.modulos ?? getModulosForRoles(user.roles);
 
-    const deRoles = rolesConJurisdicciones.flatMap((r) =>
-      r.jurisdicciones.map((rj) => rj.jurisdiccionId),
-    );
-    const jurisdiccionesEfectivas = [
-      ...new Set([...directas.map((a) => a.jurisdiccionId), ...deRoles]),
-    ];
-
     return {
       id: user.id,
       username: user.username,
+      ...datos,
       roles: user.roles,
       modulosPermitidos,
-      jurisdiccionesAsignadas: jurisdiccionesEfectivas,
+      acciones: user.acciones,
+      area,
     };
   }
 

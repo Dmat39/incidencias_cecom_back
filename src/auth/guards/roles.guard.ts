@@ -1,6 +1,7 @@
-import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { ACCION_KEY } from '../decorators/accion.decorator';
 import { PERMISOS_KEY } from '../decorators/permisos.decorator';
 
 @Injectable()
@@ -8,6 +9,10 @@ export class RolesGuard implements CanActivate {
   constructor(private reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
+    const accion = this.reflector.get<string>(ACCION_KEY, context.getHandler());
+    if (accion && !context.switchToHttp().getRequest().user?.acciones?.includes(accion)) {
+      throw new ForbiddenException('Tu rol no permite esta acción');
+    }
     const handler = context.getHandler();
     const clase = context.getClass();
 
