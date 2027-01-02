@@ -181,6 +181,15 @@ export class IncidenciasGateway implements OnGatewayInit, OnGatewayConnection, O
     this.server.to(SALA_ALERTAS).emit('reporte-app-actualizado', {});
   }
 
+  /** Cómo terminó el correo de una derivación: solo le importa a quien la hizo */
+  emitCorreoDerivado(
+    usuarioId: number, payload: { clase: string; id: number; destino: string; enviado: boolean; omitidos: number },
+  ) {
+    for (const socket of this.server.sockets.values()) {
+      if ((socket.data.sesion as JwtPayload).sub === usuarioId) socket.emit('correo-derivado', payload);
+    }
+  }
+
   /** Un caso ya validado quedó a cargo de esa área */
   emitCasoAsignado(payload: { incidenciaId: number; codigo: string; area: string; por: string }, areaId: number) {
     this.server.to(salaArea(areaId)).emit('caso-asignado', payload);

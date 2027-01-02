@@ -225,7 +225,7 @@ model Personal {
   apellidos      String
   celular        String?
   correo         String?
-  correoActualizado String? // lo pidió desde la app y se aprobó; manda sobre el de Gestionate
+  correoActualizado String? // lo pidió desde la app y se aprobó; manda hasta que cambien el de Gestionate
   cargo          String
   subgerencia    String
   jurisdiccion   String?
@@ -270,6 +270,7 @@ model Derivacion {
   destino     String
   motivo      String
   derivadoPor String
+  estado      String   @default("ENVIADO") // CORREO: ENVIANDO | ENVIADO | FALLIDO
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([clase, avisoId])

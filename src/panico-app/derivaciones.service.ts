@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import type { UsuarioSesion } from '../auth/alcance';
 import { CorreoService, type Adjunto } from '../correo/correo.service';
 import { bloqueoGestionate } from '../gestionate/personal';
@@ -14,6 +14,7 @@ import { TurnosService } from './turnos.service';
 const MAX_ADJUNTOS_BYTES = 15 * 1024 * 1024; // Gmail rechaza más de 25 MB ya codificados
 const MAX_CORREOS_DIA = 80; // comparten la cuenta con los códigos de acceso
 const DIA_MS = 24 * 60 * 60_000;
+const REINTENTO_MS = 10_000;
 
 /** Las áreas sin tipos envían todo como "Por definir": se nombra por quién lo reporta. */
 const tituloDe = (f: Fila) =>
@@ -21,7 +22,7 @@ const tituloDe = (f: Fila) =>
 
 /** Pasa un aviso a otra área del sistema, o lo envía por correo o WhatsApp a quien no lo usa. */
 @Injectable()
-export class DerivacionesService {
+export class DerivacionesService implements OnModuleInit {
   private readonly logger = new Logger(DerivacionesService.name);
 
   constructor(
@@ -33,6 +34,11 @@ export class DerivacionesService {
     private readonly panico: PanicoAppService,
     private readonly turnos: TurnosService,
   ) {}
+
+  /** Si el servidor se reinició mientras salía un correo, no se sabe si llegó: que lo vean y lo reenvíen. */
+  async onModuleInit() {
+    await this.prisma.derivacion.updateMany({ where: { estado: 'ENVIANDO' }, data: { estado: 'FALLIDO' } });
+  }
 
   async listar(clase: Clase, id: number, user: UsuarioSesion) {
     await this.historial.exigirVisible(clase, id, user);
@@ -81,8 +87,8 @@ export class DerivacionesService {
     if (dto.medio === 'AREA') return this.aArea(clase, id, fila, dto, user);
 
     const caso = this.caso(fila, !!dto.incluirContacto);
-    const guardar = (destino: string) => this.prisma.derivacion.create({
-      data: { clase, avisoId: id, medio: dto.medio, destino, motivo: dto.motivo, derivadoPor: user.username },
+    const guardar = (destino: string, estado = 'ENVIADO') => this.prisma.derivacion.create({
+      data: { clase, avisoId: id, medio: dto.medio, destino, estado, motivo: dto.motivo, derivadoPor: user.username },
     });
     if (dto.medio === 'WHATSAPP') {
       await guardar(dto.celular!);
@@ -90,12 +96,35 @@ export class DerivacionesService {
       return { url: `https://wa.me/51${dto.celular}?text=${encodeURIComponent(textoDeCaso(caso, dto.motivo))}` };
     }
 
-    const hoy = await this.prisma.derivacion.count({ where: { medio: 'CORREO', createdAt: { gt: new Date(Date.now() - DIA_MS) } } });
+    const hoy = await this.prisma.derivacion.count({ where: { medio: 'CORREO', estado: { not: 'FALLIDO' }, createdAt: { gt: new Date(Date.now() - DIA_MS) } } });
     if (hoy >= MAX_CORREOS_DIA) throw new HttpException('Hoy ya se derivaron muchos casos por correo. Usa WhatsApp o intenta mañana.', 429);
-    const { adjuntos, omitidos } = clase === 'reporte' ? await this.adjuntos(id, fila) : { adjuntos: [], omitidos: 0 };
-    const enviado = await this.correo.enviar({ para: dto.correo!, ...correoDeCaso(caso, dto.motivo, omitidos), adjuntos });
-    await guardar(dto.correo!);
-    return { enviadoA: enviado, adjuntos: adjuntos.length, omitidos };
+    const { id: derivacionId } = await guardar(dto.correo!, 'ENVIANDO');
+    // Gmail y los adjuntos pueden tardar: quien deriva no se queda esperando
+    void this.enviarCorreo(derivacionId, clase, id, fila, caso, dto, user);
+    return { enviadoA: this.correo.destinoPrueba ?? dto.correo! };
+  }
+
+  private async enviarCorreo(derivacionId: number, clase: Clase, id: number, fila: Fila, caso: Caso, dto: DerivarDto, user: UsuarioSesion) {
+    let enviado = false;
+    let sinAdjuntar = 0;
+    try {
+      const { adjuntos, omitidos } = await this.adjuntos(id, fila);
+      sinAdjuntar = omitidos;
+      const mensaje = { para: dto.correo!, ...correoDeCaso(caso, dto.motivo, omitidos), adjuntos };
+      await this.correo.enviar(mensaje).catch(async () => {
+        await new Promise((r) => setTimeout(r, REINTENTO_MS));
+        return this.correo.enviar(mensaje);
+      });
+      enviado = true;
+    } catch (e: any) {
+      this.logger.error(`${clase} #${id}: no salió el correo a ${dto.correo}: ${e.message}`);
+    }
+    try {
+      await this.prisma.derivacion.update({ where: { id: derivacionId }, data: { estado: enviado ? 'ENVIADO' : 'FALLIDO' } });
+    } catch (e: any) {
+      this.logger.error(`Derivación #${derivacionId}: no se guardó si el correo salió: ${e.message}`);
+    }
+    this.gateway.emitCorreoDerivado(user.id, { clase, id, destino: dto.correo!, enviado, omitidos: sinAdjuntar });
   }
 
   private async aArea(clase: Clase, id: number, fila: Fila, dto: DerivarDto, user: UsuarioSesion) {
