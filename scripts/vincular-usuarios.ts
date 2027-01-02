@@ -67,12 +67,12 @@ async function main() {
         resueltas.add(u.id);
         continue;
       }
-      if (aplicar) await prisma.usuario.update({ where: { id: u.id }, data: { dni, cargoAutoridad: null } });
+      if (aplicar) await prisma.usuario.update({ where: { id: u.id }, data: { dni, cargoAutoridad: null, dniPendiente: null } });
       ocupados.add(dni);
       resueltas.add(u.id);
       anotar(`Se vincula con ${p.nombres} ${p.apellidos}${p.estado === 'ACTIVO' ? '' : ` (${p.estado}: no entra)`}`);
     } else if (cargo && !u.dni) {
-      if (aplicar) await prisma.usuario.update({ where: { id: u.id }, data: { cargoAutoridad: cargo } });
+      if (aplicar) await prisma.usuario.update({ where: { id: u.id }, data: { cargoAutoridad: cargo, dniPendiente: null } });
       resueltas.add(u.id);
       anotar(`Autoridad: ${cargo}`);
     } else {
@@ -84,7 +84,7 @@ async function main() {
     console.table(deLista);
   }
 
-  const cuentas = (await prisma.usuario.findMany({ where: { dni: null, cargoAutoridad: null }, orderBy: { username: 'asc' } }))
+  const cuentas = (await prisma.usuario.findMany({ where: { dni: null, cargoAutoridad: null, dniPendiente: null }, orderBy: { username: 'asc' } }))
     .filter((u) => !resueltas.has(u.id) && u.username !== 'admin');
   for (const u of cuentas) {
     const nombre = `${u.nombres} ${u.apellidos ?? ''}`.trim();

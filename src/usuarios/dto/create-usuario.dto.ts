@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Matches,
   MinLength,
 } from 'class-validator';
 
@@ -24,6 +25,12 @@ export class CreateUsuarioDto {
   @IsString()
   @MaxLength(120)
   cargoAutoridad?: string | null;
+
+  // Persona nueva que Gestionate todavía no tiene: entra con este DNI por vincular
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Matches(/^\d{8}$/, { message: 'El DNI debe tener 8 dígitos' })
+  dniPendiente?: string;
 
   // Solo para cuentas sin DNI: en las demás el nombre viene de Gestionate
   @ApiPropertyOptional()

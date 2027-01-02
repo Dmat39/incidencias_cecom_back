@@ -290,6 +290,7 @@ model Usuario {
   dni                     String?                       @unique // sin DNI: cuenta anterior a Gestionate
   personal                Personal?                     @relation(fields: [dni], references: [dni])
   cargoAutoridad          String? // gerentes y subgerentes que no están en Gestionate: entran sin DNI
+  dniPendiente            String?                       @unique // persona nueva que aún no está en Gestionate: entra mientras se vincula
   areaId                  Int                           @default(1)
   area                    Area                          @relation(fields: [areaId], references: [id])
   medioId                 Int?

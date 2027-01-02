@@ -51,12 +51,12 @@ export function unicosPorDni(empleados: EmpleadoGestionate[]) {
 /** Única cuenta que entra sin estar en Gestionate: acceso de emergencia. */
 const CUENTA_EMERGENCIA = 'admin';
 
-/** Por qué la cuenta no puede entrar según Gestionate; null si puede. Las autoridades no están allí: entran por su cargo. */
+/** Por qué la cuenta no puede entrar según Gestionate; null si puede. Entran sin estar allí las autoridades y las personas nuevas por vincular. */
 export function bloqueoGestionate(usuario: {
-  username: string | null; cargoAutoridad: string | null; personal: { estado: string } | null;
+  username: string | null; cargoAutoridad: string | null; dniPendiente: string | null; personal: { estado: string } | null;
 }) {
   if (!usuario.personal) {
-    return usuario.username === CUENTA_EMERGENCIA || usuario.cargoAutoridad ? null : {
+    return usuario.username === CUENTA_EMERGENCIA || usuario.cargoAutoridad || usuario.dniPendiente ? null : {
       motivo: 'Cuenta sin vincular con Gestionate',
       mensaje: 'Tu cuenta no está vinculada con Gestionate. Pide a un administrador que registre tu DNI.',
     };

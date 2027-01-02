@@ -24,6 +24,7 @@ const SELECT_USUARIO = {
   habilitado: true,
   dni: true,
   cargoAutoridad: true,
+  dniPendiente: true,
   personal: { select: { estado: true, cargo: true, subgerencia: true } },
   areaId: true,
   area: { select: { id: true, codigo: true, nombre: true } },
@@ -41,7 +42,7 @@ const MODULOS_RETIRADOS = ['serenos', 'svi'];
 const SIN_ACCESO: Prisma.UsuarioWhereInput = {
   OR: [
     { habilitado: false },
-    { dni: null, cargoAutoridad: null, OR: [{ username: null }, { username: { not: 'admin' } }] },
+    { dni: null, cargoAutoridad: null, dniPendiente: null, OR: [{ username: null }, { username: { not: 'admin' } }] },
     { dni: { not: null }, personal: { estado: { not: 'ACTIVO' } } },
   ],
 };
@@ -128,11 +129,49 @@ export class UsuariosService {
   /** Persona activa en Gestionate y sin otra cuenta. */
   private async personaPara(dni: string, usuarioId?: number) {
     const persona = await this.gestionate.buscarPorDni(dni);
-    const otra = await this.prisma.usuario.findUnique({ where: { dni }, select: { id: true, username: true } });
-    if (otra && otra.id !== usuarioId) {
-      throw new ConflictException(`Esa persona ya tiene la cuenta "${otra.username}"`);
-    }
+    await this.sinOtraCuenta(dni, usuarioId);
     return persona;
+  }
+
+  private async sinOtraCuenta(dni: string, usuarioId?: number) {
+    const otra = await this.prisma.usuario.findFirst({
+      where: { id: { not: usuarioId }, OR: [{ dni }, { dniPendiente: dni }] }, select: { username: true },
+    });
+    if (otra) throw new ConflictException(`Esa persona ya tiene la cuenta "${otra.username}"`);
+  }
+
+  /** Persona nueva que Gestionate aún no tiene. Entra desde ya: solo un admin la crea, y le queda el aviso de vincularla. */
+  private async nuevaPersona(
+    dto: { dniPendiente?: string; nombres?: string | null; apellidos?: string | null }, autor: UsuarioSesion, usuarioId?: number,
+  ) {
+    if (!autor.roles.includes('admin')) {
+      throw new ForbiddenException('Solo un administrador puede dar acceso a una persona sin vincular');
+    }
+    const [nombres, apellidos] = [dto.nombres, dto.apellidos].map((t) => t?.trim() ?? '');
+    if (!nombres || !apellidos) throw new BadRequestException('Escribe los nombres y los apellidos');
+    const dni = dto.dniPendiente!;
+    // Si está cesada o Gestionate no responde, este error sale tal cual: no es una persona nueva
+    const existe = await this.gestionate.buscarPorDni(dni).catch((e) => {
+      if (e instanceof NotFoundException) return null;
+      throw e;
+    });
+    if (existe) throw new ConflictException('Esa persona ya está en Gestionate: búscala por su DNI');
+    await this.sinOtraCuenta(dni, usuarioId);
+    return { nombres, apellidos, areaId: null };
+  }
+
+  /** Lo que le falta terminar al administrador. `persona`: ya figura en Gestionate y se puede vincular. */
+  async porVincular(autor: UsuarioSesion) {
+    if (!autor.roles.includes('admin')) return [];
+    const cuentas = await this.prisma.usuario.findMany({
+      where: { dniPendiente: { not: null }, habilitado: true }, orderBy: { id: 'asc' },
+      select: { id: true, username: true, nombres: true, apellidos: true, dniPendiente: true, createdAt: true },
+    });
+    const personas = new Map((await this.prisma.personal.findMany({
+      where: { dni: { in: cuentas.map((c) => c.dniPendiente!) }, estado: 'ACTIVO' },
+      select: { dni: true, nombres: true, apellidos: true, cargo: true, subgerencia: true },
+    })).map((p) => [p.dni, p]));
+    return cuentas.map(({ dniPendiente, ...c }) => ({ ...c, dni: dniPendiente, persona: personas.get(dniPendiente!) ?? null }));
   }
 
   async findAll(
@@ -150,10 +189,11 @@ export class UsuariosService {
     if (filters?.estado === 'en_linea') where.id = { in: conectados };
     if (filters?.estado === 'sin_rol') where.roles = { none: {} };
     if (filters?.estado === 'sin_acceso') where.AND = SIN_ACCESO;
+    if (filters?.estado === 'por_vincular') where.dniPendiente = { not: null };
     if (filters?.estado === 'con_acceso') {
       where.AND = {
         habilitado: true,
-        OR: [{ personal: { estado: 'ACTIVO' } }, { dni: null, username: 'admin' }, { dni: null, cargoAutoridad: { not: null } }],
+        OR: [{ personal: { estado: 'ACTIVO' } }, { dni: null, username: 'admin' }, { dni: null, cargoAutoridad: { not: null } }, { dniPendiente: { not: null } }],
       };
     }
     if (filters?.search?.trim()) {
@@ -164,6 +204,7 @@ export class UsuariosService {
         { apellidos: { contains: q, mode: 'insensitive' } },
         { email:     { contains: q, mode: 'insensitive' } },
         { dni:       { startsWith: q } },
+        { dniPendiente: { startsWith: q } },
       ];
     }
 
@@ -198,8 +239,10 @@ export class UsuariosService {
   }
 
   async create(dto: CreateUsuarioDto, autor: UsuarioSesion) {
-    if (!dto.dni && !dto.cargoAutoridad) throw new BadRequestException('Busca a la persona por su DNI');
-    const persona = dto.dni ? await this.personaPara(dto.dni) : this.autoridad(dto, autor);
+    if (!dto.dni && !dto.cargoAutoridad && !dto.dniPendiente) throw new BadRequestException('Busca a la persona por su DNI');
+    const pendiente = !dto.dni && !dto.cargoAutoridad;
+    const persona = dto.dni ? await this.personaPara(dto.dni)
+      : pendiente ? { ...(await this.nuevaPersona(dto, autor)), cargo: null } : this.autoridad(dto, autor);
     const areaId = dto.areaId ?? persona.areaId ?? autor.areaId;
     await this.validarArea(areaId, autor.areaId, autor);
     const exists = await this.prisma.usuario.findFirst({
@@ -216,6 +259,7 @@ export class UsuariosService {
       data: {
         ...rest,
         cargoAutoridad: dto.dni ? null : persona.cargo,
+        dniPendiente: pendiente ? dto.dniPendiente : null,
         nombres: persona.nombres,
         apellidos: persona.apellidos,
         areaId,
@@ -233,6 +277,7 @@ export class UsuariosService {
     await this.validarArea(dto.areaId, actual.areaId, autor);
     const { roles, password, ...rest } = dto;
     const data: any = { ...rest };
+    delete data.dniPendiente;
     if (dto.dni && dto.dni !== actual.dni) {
       // Cambiar la persona de una cuenta permitiría saltarse la baja de Gestionate
       if (!autor.roles.includes('admin')) {
@@ -242,6 +287,11 @@ export class UsuariosService {
       data.nombres = persona.nombres;
       data.apellidos = persona.apellidos;
       data.cargoAutoridad = null;
+      data.dniPendiente = null;
+    } else if (!actual.dni && dto.dniPendiente && dto.dniPendiente !== actual.dniPendiente) {
+      const nueva = await this.nuevaPersona({ nombres: actual.nombres, apellidos: actual.apellidos, ...dto }, autor, id);
+      delete data.dni;
+      Object.assign(data, { dniPendiente: dto.dniPendiente, cargoAutoridad: null, nombres: nueva.nombres, apellidos: nueva.apellidos });
     } else {
       delete data.dni;
       const cargo = dto.cargoAutoridad?.trim() || null;
@@ -252,7 +302,7 @@ export class UsuariosService {
       } else if (dto.cargoAutoridad !== undefined && cargo !== actual.cargoAutoridad) {
         if (cargo) {
           const a = this.autoridad({ nombres: actual.nombres, apellidos: actual.apellidos, ...dto }, autor);
-          Object.assign(data, { cargoAutoridad: a.cargo, nombres: a.nombres, apellidos: a.apellidos });
+          Object.assign(data, { cargoAutoridad: a.cargo, dniPendiente: null, nombres: a.nombres, apellidos: a.apellidos });
         } else {
           if (!autor.roles.includes('admin')) throw new ForbiddenException('Solo un administrador puede quitar el cargo de una autoridad');
           data.cargoAutoridad = null;

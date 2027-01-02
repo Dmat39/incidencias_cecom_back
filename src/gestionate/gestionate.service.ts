@@ -1,6 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import {
-  BadGatewayException, BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit,
+  BadGatewayException, BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
@@ -157,6 +157,11 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
       // now() es la hora de la transacción: lo que quedó atrás no vino en esta respuesta
       this.prisma.$executeRaw`
         UPDATE "personal" SET "estado" = ${ESTADO_RETIRADO} WHERE "sincronizadoEn" < now()`,
+      // Cuenta por vincular cuya persona llegó como no activa: se vincula ya, para que deje de entrar
+      this.prisma.$executeRaw`
+        UPDATE "usuarios" u SET "dni" = p."dni", "dniPendiente" = NULL FROM "personal" p
+        WHERE p."dni" = u."dniPendiente" AND p."estado" <> ${ESTADO_ACTIVO}
+          AND NOT EXISTS (SELECT 1 FROM "usuarios" x WHERE x."dni" = p."dni")`,
     ]);
     this.gateway.revisarSesiones(); // a quien cesaron se le cierra ya
     this.logger.log(`Personal actualizado desde Gestionate: ${filas.length} registros, ${activos} activos`);
@@ -177,7 +182,7 @@ export class GestionateService implements OnModuleInit, OnModuleDestroy {
         if (!p) throw e;
       }
     }
-    if (!p) throw new BadRequestException('Ese DNI no está registrado en Gestionate');
+    if (!p) throw new NotFoundException('Ese DNI no está registrado en Gestionate');
     const { estado, ...personal } = p;
     if (estado !== ESTADO_ACTIVO) throw new BadRequestException('Esa persona no figura como activa en Gestionate');
     return personal;

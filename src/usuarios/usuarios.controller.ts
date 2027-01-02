@@ -47,6 +47,13 @@ export class UsuariosController {
     });
   }
 
+  @Get('por-vincular')
+  @RequierePermiso('usuarios')
+  @ApiOperation({ summary: 'Cuentas de personas nuevas que falta vincular con Gestionate' })
+  porVincular(@CurrentUser() user: UsuarioSesion) {
+    return this.usuariosService.porVincular(user);
+  }
+
   @Get(':id')
   @RequierePermiso('usuarios')
   @ApiOperation({ summary: 'Obtener usuario por ID' })
