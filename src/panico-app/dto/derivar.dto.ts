@@ -1,11 +1,24 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsEmail, IsIn, IsInt, IsOptional, IsString, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
 
 const recortar = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 export class DerivarDto {
-  @IsIn(['AREA', 'CORREO', 'WHATSAPP'])
-  medio: 'AREA' | 'CORREO' | 'WHATSAPP';
+  /** AREA pasa el caso a un rol del sistema; SUBGERENCIA lo envía a los correos registrados de esa área */
+  @IsIn(['AREA', 'SUBGERENCIA', 'CORREO', 'WHATSAPP'])
+  medio: 'AREA' | 'SUBGERENCIA' | 'CORREO' | 'WHATSAPP';
+
+  @ValidateIf((d: DerivarDto) => d.medio === 'SUBGERENCIA')
+  @IsInt({ message: 'Elige el área' })
+  subgerenciaId?: number;
+
+  /** Todos los de esa área o solo los elegidos */
+  @ValidateIf((d: DerivarDto) => d.medio === 'SUBGERENCIA')
+  @IsArray({ message: 'Elige al menos un correo' })
+  @ArrayNotEmpty({ message: 'Elige al menos un correo' })
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  correos?: string[];
 
   @ValidateIf((d: DerivarDto) => d.medio === 'AREA')
   @IsInt({ message: 'Elige el área' })

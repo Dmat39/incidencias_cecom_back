@@ -12,7 +12,8 @@ import { ReportesAppService } from './reportes-app.service';
 import { TurnosService } from './turnos.service';
 
 const MAX_ADJUNTOS_BYTES = 15 * 1024 * 1024; // Gmail rechaza más de 25 MB ya codificados
-const MAX_CORREOS_DIA = 80; // comparten la cuenta con los códigos de acceso
+// Direcciones por día: comparten la cuenta con los códigos de acceso
+const maxCorreosDia = () => Number(process.env.DERIVACIONES_CORREO_DIA) || 80;
 const DIA_MS = 24 * 60 * 60_000;
 const REINTENTO_MS = 10_000;
 
@@ -87,44 +88,58 @@ export class DerivacionesService implements OnModuleInit {
     if (dto.medio === 'AREA') return this.aArea(clase, id, fila, dto, user);
 
     const caso = this.caso(fila, !!dto.incluirContacto);
-    const guardar = (destino: string, estado = 'ENVIADO') => this.prisma.derivacion.create({
-      data: { clase, avisoId: id, medio: dto.medio, destino, estado, motivo: dto.motivo, derivadoPor: user.username },
-    });
+    const comun = { clase, avisoId: id, motivo: dto.motivo, derivadoPor: user.username };
     if (dto.medio === 'WHATSAPP') {
-      await guardar(dto.celular!);
+      await this.prisma.derivacion.create({ data: { ...comun, medio: 'WHATSAPP', destino: dto.celular! } });
       // Lo envía la persona desde su propio WhatsApp: el sistema solo deja escrito el mensaje
       return { url: `https://wa.me/51${dto.celular}?text=${encodeURIComponent(textoDeCaso(caso, dto.motivo))}` };
     }
 
-    const hoy = await this.prisma.derivacion.count({ where: { medio: 'CORREO', estado: { not: 'FALLIDO' }, createdAt: { gt: new Date(Date.now() - DIA_MS) } } });
-    if (hoy >= MAX_CORREOS_DIA) throw new HttpException('Hoy ya se derivaron muchos casos por correo. Usa WhatsApp o intenta mañana.', 429);
-    const { id: derivacionId } = await guardar(dto.correo!, 'ENVIANDO');
+    const { correos, destino, subgerenciaId } = dto.medio === 'SUBGERENCIA'
+      ? await this.correosDeArea(dto)
+      : { correos: [dto.correo!], destino: dto.correo!, subgerenciaId: null };
+    const hoy = await this.prisma.derivacion.findMany({
+      where: { medio: 'CORREO', estado: { not: 'FALLIDO' }, createdAt: { gt: new Date(Date.now() - DIA_MS) } }, select: { correos: true },
+    });
+    const enviados = hoy.reduce((n, d) => n + (d.correos.length || 1), 0);
+    if (enviados + correos.length > maxCorreosDia()) throw new HttpException('Hoy ya se derivaron muchos casos por correo. Usa WhatsApp o intenta mañana.', 429);
+    const { id: derivacionId } = await this.prisma.derivacion.create({ data: { ...comun, medio: 'CORREO', destino, correos, subgerenciaId, estado: 'ENVIANDO' } });
     // Gmail y los adjuntos pueden tardar: quien deriva no se queda esperando
-    void this.enviarCorreo(derivacionId, clase, id, fila, caso, dto, user);
-    return { enviadoA: this.correo.destinoPrueba ?? dto.correo! };
+    void this.enviarCorreo(derivacionId, clase, id, fila, caso, { correos, destino, motivo: dto.motivo }, user);
+    return { enviadoA: this.correo.destinoPrueba ?? destino };
   }
 
-  private async enviarCorreo(derivacionId: number, clase: Clase, id: number, fila: Fila, caso: Caso, dto: DerivarDto, user: UsuarioSesion) {
+  /** Solo direcciones registradas en esa área: lo que llega del navegador no basta. */
+  private async correosDeArea({ subgerenciaId, correos = [] }: DerivarDto) {
+    const area = await this.prisma.areaDerivacion.findUnique({ where: { id: subgerenciaId } });
+    if (!area) throw new BadRequestException('Esa área ya no existe');
+    const elegidos = [...new Set(correos)];
+    const ajeno = elegidos.find((c) => !area.correos.includes(c));
+    if (ajeno) throw new BadRequestException(`${ajeno} ya no está en ${area.nombre}`);
+    return { correos: elegidos, subgerenciaId: area.id, destino: `${area.nombre} (${elegidos.join(', ')})` };
+  }
+
+  private async enviarCorreo(derivacionId: number, clase: Clase, id: number, fila: Fila, caso: Caso, envio: { correos: string[]; destino: string; motivo: string }, user: UsuarioSesion) {
     let enviado = false;
     let sinAdjuntar = 0;
     try {
       const { adjuntos, omitidos } = await this.adjuntos(id, fila);
       sinAdjuntar = omitidos;
-      const mensaje = { para: dto.correo!, ...correoDeCaso(caso, dto.motivo, omitidos), adjuntos };
+      const mensaje = { para: envio.correos.join(', '), ...correoDeCaso(caso, envio.motivo, omitidos), adjuntos };
       await this.correo.enviar(mensaje).catch(async () => {
         await new Promise((r) => setTimeout(r, REINTENTO_MS));
         return this.correo.enviar(mensaje);
       });
       enviado = true;
     } catch (e: any) {
-      this.logger.error(`${clase} #${id}: no salió el correo a ${dto.correo}: ${e.message}`);
+      this.logger.error(`${clase} #${id}: no salió el correo a ${envio.destino}: ${e.message}`);
     }
     try {
       await this.prisma.derivacion.update({ where: { id: derivacionId }, data: { estado: enviado ? 'ENVIADO' : 'FALLIDO' } });
     } catch (e: any) {
       this.logger.error(`Derivación #${derivacionId}: no se guardó si el correo salió: ${e.message}`);
     }
-    this.gateway.emitCorreoDerivado(user.id, { clase, id, destino: dto.correo!, enviado, omitidos: sinAdjuntar });
+    this.gateway.emitCorreoDerivado(user.id, { clase, id, destino: envio.destino, enviado, omitidos: sinAdjuntar });
   }
 
   private async aArea(clase: Clase, id: number, fila: Fila, dto: DerivarDto, user: UsuarioSesion) {

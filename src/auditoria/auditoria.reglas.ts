@@ -44,6 +44,7 @@ const CATALOGOS: Record<string, ModeloAuditado> = {
   'genero-agresor':     M('generoAgresor'),
   'genero-victima':     M('generoVictima'),
   'severidad-procesos': M('severidadProceso'),
+  'areas-derivacion':   M('areaDerivacion', 'nombre'),
 };
 
 const INCIDENCIA = M('incidencia', 'codigoIncidencia');

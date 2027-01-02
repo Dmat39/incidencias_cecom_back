@@ -267,14 +267,30 @@ model Derivacion {
   /// Solo AREA: el rol que lo recibe
   rolId       Int?
   rol         Rol?     @relation(fields: [rolId], references: [id], onDelete: SetNull)
+  /// Solo CORREO a una subgerencia
+  subgerenciaId Int?
+  subgerencia AreaDerivacion? @relation(fields: [subgerenciaId], references: [id], onDelete: SetNull)
   destino     String
   motivo      String
   derivadoPor String
   estado      String   @default("ENVIADO") // CORREO: ENVIANDO | ENVIADO | FALLIDO
+  correos     String[] @default([]) // CORREO: a qué direcciones salió
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([clase, avisoId])
   @@map("derivaciones")
+}
+
+// Subgerencia que no usa el sistema: los casos se le derivan a estos correos
+model AreaDerivacion {
+  id        Int      @id @default(autoincrement())
+  nombre    String   @unique
+  correos   String[] @default([])
+  derivaciones Derivacion[]
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+
+  @@map("areas_derivacion")
 }
 
 // ─── USUARIOS & AUTH ──────────────────────────────────────────────────────────
